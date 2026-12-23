@@ -8,8 +8,9 @@ services:
       - "8080:8080"
     volumes:
       - ./data:/data
-      - ./backups:/backups
+      - ${CONTROLARR_BACKUP_DIR:-/Backups}:/backups
     environment:
       CONTROLARR_DB: /data/controlarr.db
       CONTROLARR_BACKUP_ROOT: /backups
+      CONTROLARR_AUTOGROW_INTERVAL: "300"
       WEB_DIR: /app/web

@@ -33,3 +33,20 @@ Apps are instances identified by a slug (`sonarr`, `radarr`, `radarr-4k`,
 `-dev` suffix). Containers use DHCP; the pihole DNS/DHCP server registers the
 lease hostname, so the rest of the stack can reference `http://sonarr.lan:8989`
 instead of an IP.
+
+## Features
+
+- Deploy modal per service; checks the backup store for the chosen slug and
+  offers restore-from-backup when a backup exists.
+- Instance lifecycle: start / stop / reboot buttons drive the LXC via the
+  Proxmox API (set API URL + token in Settings).
+- Defaults sized from production usage: 1 vCPU and modest RAM for every app;
+  all values editable per instance at deploy time or later in Proxmox.
+- Auto-grow disk per instance: at threshold (default 90%) grow rootfs by
+  increment (default 0.5 GB); background check every 300s, configurable via
+  `CONTROLARR_AUTOGROW_INTERVAL`.
+- Tdarr is split into `tdarr` (server) and `tdarr-node` (GPU worker) catalog
+  entries so nodes can live on GPU hosts independently of the server.
+- Catalog includes `bitmagnet` and `bitmagnet-db` as separate services.
+- Every LXC gets mp0-mp4, including `/Backups` (mp4).
+''',

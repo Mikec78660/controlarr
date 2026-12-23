@@ -10,9 +10,9 @@
   <aside class="sidebar">
     <div class="brand"><span class="dot"></span> controlarr</div>
     <nav>
-      <a href="#dashboard" class="active">Dashboard</a>
-      <a href="#apps">Apps</a>
-      <a href="#storage">Storage</a>
+      <a href="#dashboard">Dashboard</a>
+      <a href="#services">Services</a>
+      <a href="#instances">Instances</a>
       <a href="#backups">Backups</a>
       <a href="#settings">Settings</a>
     </nav>
@@ -24,15 +24,51 @@
       <div class="pill" id="health-pill">checking…</div>
     </header>
     <section class="stats" id="stats"></section>
-    <section>
+    <section id="services">
       <h2>Services</h2>
-      <div class="grid" id="services"></div>
+      <div class="grid" id="service-grid"></div>
     </section>
-    <section>
+    <section id="instances">
       <h2>Instances</h2>
-      <div class="grid" id="instances"></div>
+      <div class="grid" id="instance-grid"></div>
+    </section>
+    <section id="backups">
+      <h2>Backups</h2>
+      <div id="backup-list" class="list"></div>
+    </section>
+    <section id="settings">
+      <h2>Settings</h2>
+      <form id="settings-form" class="form-grid">
+        <label>Proxmox API URL<input name="pve_url" placeholder="https://pve-1.lan:8006" /></label>
+        <label>Default node<input name="pve_node" placeholder="pve-1" /></label>
+        <label>Domain<input name="domain" placeholder="lan" /></label>
+        <label>API token ID<input name="pve_token_id" placeholder="root@pam!controlarr" /></label>
+        <label>API token secret<input name="pve_token_secret" type="password" placeholder="leave blank to keep" autocomplete="off" /></label>
+        <div class="form-actions"><button type="submit">Save settings</button></div>
+      </form>
     </section>
   </main>
+  <div class="modal hidden" id="deploy-modal">
+    <div class="modal-card">
+      <div class="modal-head"><h3 id="deploy-title">Deploy service</h3><button class="icon" id="deploy-close">×</button></div>
+      <form id="deploy-form">
+        <input type="hidden" name="app" />
+        <div class="form-grid two">
+          <label>Instance name (slug)<input name="slug" required /></label>
+          <label>Hostname<input name="hostname" /></label>
+          <label>vCPU cores<input name="cores" type="number" min="1" /></label>
+          <label>Memory (MB)<input name="memory_mb" type="number" min="128" step="64" /></label>
+          <label>Root disk (GB)<input name="disk_gb" type="number" min="1" step="0.5" /></label>
+          <label>Proxmox node<input name="pve_node" placeholder="pve-1" /></label>
+        </div>
+        <div class="checks">
+          <label class="check"><input type="checkbox" name="autogrow_enabled" /> Auto-grow disk at <input name="autogrow_threshold" type="number" value="90" min="1" max="99" style="width:58px" />% by <input name="autogrow_increment_gb" type="number" step="0.1" value="0.5" style="width:64px" /> GB</label>
+          <label class="check hidden" id="restore-row"><input type="checkbox" name="restore_from_backup" /> Restore from existing backup found for this service</label>
+        </div>
+        <div class="modal-foot"><span id="deploy-note" class="note"></span><button type="submit">Save instance</button></div>
+      </form>
+    </div>
+  </div>
   <script src="/static/app.js"></script>
 </body>
 </html>

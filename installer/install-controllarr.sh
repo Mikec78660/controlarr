@@ -9,13 +9,14 @@ BRIDGE="${BRIDGE:-vmbr0}"
 STORAGE="${STORAGE:-local-lvm}"
 TEMPLATE="${TEMPLATE:-local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst}"
 DISK_GB="${DISK_GB:-8}"
-CORES="${CORES:-2}"
-MEMORY_MB="${MEMORY_MB:-2048}"
+CORES="${CORES:-1}"
+MEMORY_MB="${MEMORY_MB:-1024}"
 REPO_URL="${REPO_URL:-https://github.com/Mikec78660/controlarr.git}"
 BRANCH="${BRANCH:-main}"
 APP_DIR="/opt/controlarr"
 MEDIA_ROOT="${MEDIA_ROOT:-/mnt/storage/dev-media}"
 SCRATCH_ROOT="${SCRATCH_ROOT:-/mnt/storage/dev-scratch}"
+BACKUP_ROOT="${BACKUP_ROOT:-/mnt/storage/dev-backups}"
 
 if pct status "$CT_ID" >/dev/null 2>&1; then
   echo "CT $CT_ID already exists; starting it"
@@ -46,6 +47,9 @@ if [ -d "$MEDIA_ROOT/Movies" ]; then
 fi
 if [ -d "$SCRATCH_ROOT" ]; then
   pct set "$CT_ID" -mp3 "$SCRATCH_ROOT,mp=/Scratch" >/dev/null 2>&1 || true
+fi
+if [ -d "$BACKUP_ROOT" ]; then
+  pct set "$CT_ID" -mp4 "$BACKUP_ROOT,mp=/Backups" >/dev/null 2>&1 || true
 fi
 
 echo "Waiting for DHCP lease..."
