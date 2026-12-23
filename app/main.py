@@ -18,13 +18,33 @@ BACKUP_ROOT = Path(os.environ.get("CONTROLARR_BACKUP_ROOT", "/backups"))
 AUTOGROW_INTERVAL = int(os.environ.get("CONTROLARR_AUTOGROW_INTERVAL", "300"))
 
 
+def _setting(name, env_name=None, default=None):
+    val = db.get_setting(name)
+    if val:
+        return val
+    if env_name:
+        env_val = os.environ.get(env_name)
+        if env_val:
+            return env_val
+    return default
+
+
 def _client():
-    url = db.get_setting("pve_url")
-    tid = db.get_setting("pve_token_id")
-    sec = db.get_setting("pve_token_secret")
+    url = _setting("pve_url", "CONTROLARR_PVE_URL")
+    tid = _setting("pve_token_id", "CONTROLARR_PVE_TOKEN_ID")
+    sec = _setting("pve_token_secret", "CONTROLARR_PVE_TOKEN_SECRET")
     if not (url and tid and sec):
         return None
     return ProxmoxClient(url, tid, sec)
+
+
+def _local_node():
+    return db.get_setting("pve_node") or os.environ.get("CONTROLARR_PVE_NODE") or ""
+
+
+def _fallback_nodes():
+    node = _local_node()
+    return [{"node": node, "status": "unknown", "online": True, "local": True}] if node else []
 
 
 def _dir_stats(path: Path) -> dict:
@@ -287,11 +307,11 @@ async def list_events():
 @app.get("/api/settings")
 async def get_settings():
     return {
-        "pve_url": db.get_setting("pve_url", ""),
-        "pve_node": db.get_setting("pve_node", ""),
+        "pve_url": _setting("pve_url", "CONTROLARR_PVE_URL", ""),
+        "pve_node": _setting("pve_node", None, os.environ.get("CONTROLARR_PVE_NODE", "")),
         "domain": db.get_setting("domain", "lan"),
-        "pve_token_id_set": bool(db.get_setting("pve_token_id")),
-        "pve_token_secret_set": bool(db.get_setting("pve_token_secret")),
+        "pve_token_id_set": bool(_setting("pve_token_id", "CONTROLARR_PVE_TOKEN_ID")),
+        "pve_token_secret_set": bool(_setting("pve_token_secret", "CONTROLARR_PVE_TOKEN_SECRET")),
     }
 
 
@@ -310,17 +330,50 @@ async def put_settings(body: SettingsIn):
     return await get_settings()
 
 
+@app.get("/api/pve/nodes")
+async def pve_nodes():
+    """Cluster node list for the deploy host dropdown.
+
+    With Proxmox API credentials (settings or CONTROLARR_PVE_* env) returns all
+    cluster nodes from GET /nodes. Without credentials falls back to the node
+    controlarr itself was installed on (CONTROLARR_PVE_NODE).
+    """
+    client = _client()
+    if not client:
+        return {"configured": False, "nodes": _fallback_nodes()}
+    local = os.environ.get("CONTROLARR_PVE_NODE", "")
+    try:
+        raw = await client.nodes()
+        nodes = []
+        for n in raw or []:
+            name = n.get("node")
+            if not name:
+                continue
+            nodes.append({
+                "node": name,
+                "status": n.get("status"),
+                "online": n.get("status") == "online",
+                "local": name == local,
+                "maxcpu": n.get("maxcpu"),
+                "maxmem": n.get("maxmem"),
+            })
+        nodes.sort(key=lambda x: (not x.get("online"), x["node"]))
+        return {"configured": True, "local_node": local or None, "nodes": nodes}
+    except Exception as e:  # noqa: BLE001
+        return {"configured": True, "error": str(e), "local_node": local or None, "nodes": _fallback_nodes()}
+
+
 @app.get("/api/pve/status")
 async def pve_status():
     client = _client()
     if not client:
-        return {"configured": False, "nodes": [], "resources": []}
+        return {"configured": False, "nodes": _fallback_nodes(), "resources": []}
     try:
         nodes = await client.nodes()
         res = await client.cluster_resources()
         return {"configured": True, "nodes": nodes, "resources": res}
     except Exception as e:  # noqa: BLE001
-        return {"configured": True, "error": str(e), "nodes": [], "resources": []}
+        return {"configured": True, "error": str(e), "nodes": _fallback_nodes(), "resources": []}
 
 
 if WEB_DIR.exists():

@@ -5,7 +5,34 @@ async function api(url, opts={}) {
   return r.json();
 }
 function mb(bytes) { if (!bytes) return '0 B'; const u=['B','KB','MB','GB','TB']; let i=0; let v=bytes; while (v>=1024 && i<u.length-1) { v/=1024; i++; } return v.toFixed(i?1:0)+' '+u[i]; }
-let state = { services:{}, mounts:{}, instances:[], backups:[], settings:{} };
+let state = { services:{}, mounts:{}, instances:[], backups:[], settings:{}, nodes:[] };
+
+function fillNodeSelect(selected) {
+  const sel = $('#deploy-form').pve_node;
+  if (!sel) return;
+  const nodes = state.nodes || [];
+  sel.innerHTML = '';
+  if (!nodes.length) {
+    const o = document.createElement('option');
+    o.value = selected || '';
+    o.textContent = o.value ? o.value + ' (no Proxmox API configured)' : 'no Proxmox hosts found';
+    sel.appendChild(o);
+    return;
+  }
+  for (const n of nodes) {
+    const o = document.createElement('option');
+    o.value = n.node;
+    o.textContent = n.node + (n.local ? ' (this host)' : '') + (n.online === false ? ' (offline)' : '');
+    if (n.online === false) o.disabled = true;
+    sel.appendChild(o);
+  }
+  const pick = selected || state.settings.pve_node || (nodes.find(n => n.online !== false) || nodes[0]).node;
+  if (pick && [...sel.options].some(o => o.value === pick && !o.disabled)) sel.value = pick;
+  else {
+    const firstOnline = [...sel.options].find(o => !o.disabled);
+    if (firstOnline) sel.value = firstOnline.value;
+  }
+}
 
 async function refresh() {
   const health = await api('/api/health');
@@ -13,10 +40,11 @@ async function refresh() {
   hp.textContent = health.ok ? 'online' : 'offline';
   hp.className = 'pill ' + (health.ok ? 'ok' : 'err');
 
-  const [cat, inst, bk, st] = await Promise.all([
-    api('/api/catalog'), api('/api/instances'), api('/api/backups'), api('/api/settings')
+  const [cat, inst, bk, st, pn] = await Promise.all([
+    api('/api/catalog'), api('/api/instances'), api('/api/backups'), api('/api/settings'),
+    api('/api/pve/nodes').catch(() => ({ nodes: [] }))
   ]);
-  state = { services: cat.services, mounts: cat.mounts, instances: inst.instances, backups: bk.backups, settings: st };
+  state = { services: cat.services, mounts: cat.mounts, instances: inst.instances, backups: bk.backups, settings: st, nodes: pn.nodes || [] };
 
   const running = state.instances.filter(i => i.status === 'running').length;
   const backupCount = state.backups.length;
@@ -79,7 +107,7 @@ window.openDeploy = function(appId) {
   f.slug.value += '-dev';
   f.hostname.value = f.slug.value + '.lan';
   f.cores.value = s.cores; f.memory_mb.value = s.memory_mb; f.disk_gb.value = s.disk_gb;
-  f.pve_node.value = state.settings.pve_node || 'pve-1';
+  fillNodeSelect(state.settings.pve_node || (state.nodes.find(n => n.online !== false) || {}).node || '');
   f.autogrow_threshold.value = 90; f.autogrow_increment_gb.value = 0.5;
   $('#deploy-title').textContent = 'Deploy ' + s.name;
   $('#restore-row').classList.add('hidden');

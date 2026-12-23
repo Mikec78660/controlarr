@@ -6,6 +6,18 @@ Prowlarr, qBittorrent, Tdarr, bitmagnet, Jellyfin).
 The controlarr LXC runs the web UI, tracks every deployed app instance, drives
 backups, and provides the shared backup store that every app writes into.
 
+## Quick install (on a Proxmox VE host)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Mikec78660/controlarr/main/installer/install-controllarr.sh | bash
+```
+
+The script installs controlarr as an unprivileged LXC on the Proxmox host it is run on,
+using the published OCI image `ghcr.io/mikec78660/controlarr:latest` (no Docker inside
+the LXC). Override defaults with env vars, e.g. `CT_HOSTNAME=controlarr-dev CT_ID=136`.
+It binds the standard mount points, seeds `CONTROLARR_PVE_NODE` with the local Proxmox
+node, and starts the UI on port 8080.
+
 ## Repo layout
 
 - `app/`        FastAPI backend + SQLite metadata store
@@ -49,6 +61,11 @@ instead of an IP.
   entries so nodes can live on GPU hosts independently of the server.
 - Catalog includes `bitmagnet` and `bitmagnet-db` as separate services.
 - Every LXC gets mp0-mp4, including `/Backups` (mp4).
+- Images are published to GitHub Container Registry by GitHub Actions
+  (`.github/workflows/docker.yml`).
+- Deploy modal asks the Proxmox API for cluster nodes (`/api/pve/nodes`) and shows a
+  host dropdown (online nodes first, local host marked); falls back to the local node
+  when no PVE API token is configured. See `docs/repos.md` for the service repos.
 - Service LXCs are created directly from OCI images with PVE 9 `pct create`
   (an OCI archive in the template cache becomes the CT rootfs and the image
   Entrypoint/Cmd runs as PID 1). No nested Docker, no apt bootstrap — this is
