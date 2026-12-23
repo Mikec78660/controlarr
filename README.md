@@ -13,8 +13,9 @@ curl -fsSL https://raw.githubusercontent.com/Mikec78660/controlarr/main/installe
 ```
 
 The script installs controlarr as an unprivileged LXC on the Proxmox host it is run on,
-using the published OCI image `ghcr.io/mikec78660/controlarr:latest` (no Docker inside
-the LXC). Override defaults with env vars, e.g. `CT_HOSTNAME=controlarr-dev CT_ID=136`.
+using the published OCI image (downloaded as an OCI archive from the latest GitHub
+release, `controlarr_latest.tar`, with `ghcr.io/mikec78660/controlarr:latest` via
+skopeo as fallback; no Docker inside the LXC). Override defaults with env vars, e.g. `CT_HOSTNAME=controlarr-dev CT_ID=136`.
 It binds the standard mount points, seeds `CONTROLARR_PVE_NODE` with the local Proxmox
 node, and starts the UI on port 8080.
 

@@ -19,6 +19,7 @@ CORES="${CORES:-1}"
 MEMORY_MB="${MEMORY_MB:-1024}"
 IMAGE="${IMAGE:-ghcr.io/mikec78660/controlarr:latest}"
 IMAGE_TAR="${IMAGE_TAR:-}"
+IMAGE_TAR_URL="${IMAGE_TAR_URL:-https://github.com/Mikec78660/controlarr/releases/latest/download/controlarr_latest.tar}"
 FORCE_PULL="${FORCE_PULL:-0}"
 TEMPLATE_DIR="${TEMPLATE_DIR:-/var/lib/vz/template/cache}"
 MEDIA_ROOT="${MEDIA_ROOT:-/mnt/storage/dev-media}"
@@ -30,12 +31,19 @@ TAR="$TEMPLATE_DIR/controlarr_latest.tar"
 if [ -n "$IMAGE_TAR" ] && [ "$IMAGE_TAR" != "$TAR" ]; then
   cp "$IMAGE_TAR" "$TAR"
 elif [ ! -f "$TAR" ] || [ "$FORCE_PULL" = "1" ]; then
-  if ! command -v skopeo >/dev/null 2>&1; then
-    echo "Installing skopeo..."
-    apt-get update -qq && apt-get install -y -qq skopeo >/dev/null
+  mkdir -p "$TEMPLATE_DIR"
+  if [ -n "$IMAGE_TAR_URL" ] && curl -4 -fsSL -o "$TAR.tmp" "$IMAGE_TAR_URL"; then
+    mv "$TAR.tmp" "$TAR"
+    echo "Downloaded OCI archive from $IMAGE_TAR_URL"
+  else
+    rm -f "$TAR.tmp"
+    if ! command -v skopeo >/dev/null 2>&1; then
+      echo "Installing skopeo..."
+      apt-get update -qq && apt-get install -y -qq skopeo >/dev/null
+    fi
+    echo "Pulling controlarr OCI image: $IMAGE"
+    skopeo copy "docker://$IMAGE" "oci-archive:$TAR"
   fi
-  echo "Pulling controlarr OCI image: $IMAGE"
-  skopeo copy "docker://$IMAGE" "oci-archive:$TAR"
 fi
 
 if pct status "$CT_ID" >/dev/null 2>&1; then
