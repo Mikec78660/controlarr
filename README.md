@@ -10,7 +10,7 @@ backups, and provides the shared backup store that every app writes into.
 
 - `app/`        FastAPI backend + SQLite metadata store
 - `web/`        dashboard frontend (served by the backend)
-- `installer/`  Proxmox-host scripts that create LXC containers and bootstrap Docker
+- `installer/`  Proxmox-host scripts that create LXCs directly from OCI images (no Docker inside the LXC)
 - `docs/`       architecture, mount-point standard, app integration notes
 
 ## Standard LXC mount points
@@ -49,4 +49,10 @@ instead of an IP.
   entries so nodes can live on GPU hosts independently of the server.
 - Catalog includes `bitmagnet` and `bitmagnet-db` as separate services.
 - Every LXC gets mp0-mp4, including `/Backups` (mp4).
+- Service LXCs are created directly from OCI images with PVE 9 `pct create`
+  (an OCI archive in the template cache becomes the CT rootfs and the image
+  Entrypoint/Cmd runs as PID 1). No nested Docker, no apt bootstrap — this is
+  what keeps CPU/RAM/disk overhead minimal. Environment is set through Proxmox
+  LXC Options -> Environment (`lxc.environment.runtime` lines), including GPU
+  device passthrough lines for `tdarr-node`.
 ''',

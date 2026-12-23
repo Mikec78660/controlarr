@@ -1,15 +1,117 @@
 #!/usr/bin/env bash
-# Provisions a service LXC from the controlarr catalog (skeleton; extended as apps are wired).
-# Usage: deploy-service.sh <app> [slug] [ct-id]
+# Deploy a catalog service as a Proxmox LXC created directly from its OCI image.
+# No nested Docker: PVE 9 pct create imports an OCI archive as the CT rootfs and
+# runs the image Entrypoint/Cmd as PID 1. Config comes from Proxmox LXC Options ->
+# Environment (lxc.environment.runtime lines in the CT config).
+#
+# Usage (on the Proxmox node): deploy-service.sh <app> [slug] [ct-id]
+# Env: CORES MEMORY_MB DISK_GB STORAGE BRIDGE MEDIA_ROOT SCRATCH_ROOT BACKUP_ROOT
+#      PVE_NODE CONTROLARR_URL RESTORE=1 FORCE_PULL=1 GPU=nvidia|dri|all
 set -euo pipefail
-APP="${1:?usage: deploy-service.sh <app> [slug] [ct-id]}"
-SLUG="${2:-$APP}"
-CT_ID="${3:-}"
 
-echo "deploy-service: app=$APP slug=$SLUG ct=${CT_ID:-auto}"
-echo "This skeleton will create the LXC with standard mp0-mp4, install Docker, and register the instance with controlarr."
-echo "Catalog entry:"
-python3 - "$APP" <<'PY'
-import json,sys
-sys.path.insert(0, "/opt/controlarr")
-PY
+APP="${1:?usage: deploy-service.sh <app> [slug] [ct-id]}"
+DEFAULT_SLUG="$APP"
+case "$APP" in
+  sonarr)      DEFAULT_SLUG=sonarr;      IMAGE="lscr.io/linuxserver/sonarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  radarr)      DEFAULT_SLUG=radarr;      IMAGE="lscr.io/linuxserver/radarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  lidarr)      DEFAULT_SLUG=lidarr;      IMAGE="lscr.io/linuxserver/lidarr:latest";      DEF_CORES=1; DEF_MEM=1024; DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  prowlarr)    DEFAULT_SLUG=prowlarr;    IMAGE="lscr.io/linuxserver/prowlarr:latest";    DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  qbittorrent) DEFAULT_SLUG=qbittorrent; IMAGE="lscr.io/linuxserver/qbittorrent:latest"; DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw WEBUI_PORT=8080" ;;
+  tdarr)       DEFAULT_SLUG=tdarr;       IMAGE="ghcr.io/haveagitgat/tdarr:latest";       DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; ENV_DEFAULTS="TZ=Europe/Warsaw serverPort=8266 webUIPort=8265" ;;
+  tdarr-node)  DEFAULT_SLUG=tdarr-node;  IMAGE="ghcr.io/haveagitgat/tdarr_node:latest";  DEF_CORES=1; DEF_MEM=2048; DEF_DISK=2; ENV_DEFAULTS="TZ=Europe/Warsaw serverURL=http://tdarr.lan:8266 nodeName=tdarr-node" ;;
+  bitmagnet)   DEFAULT_SLUG=bitmagnet;   IMAGE="ghcr.io/mikec78660/bitmagnet:latest";   DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; ENV_DEFAULTS="TZ=Europe/Warsaw" ;;
+  bitmagnet-db) DEFAULT_SLUG=bitmagnet-db; IMAGE="postgres:16"; DEF_CORES=1; DEF_MEM=512; DEF_DISK=4; ENV_DEFAULTS="POSTGRES_DB=bitmagnet POSTGRES_USER=postgres" ;;
+  *) echo "unknown app: $APP" >&2; exit 2 ;;
+esac
+
+SLUG="${2:-$DEFAULT_SLUG}"
+CT_ID="${3:-}"
+HOSTNAME_ARG="${HOSTNAME:-${SLUG}.lan}"
+HOSTNAME_ARG="${HOSTNAME_ARG%.lan}"
+CORES="${CORES:-$DEF_CORES}"
+MEMORY_MB="${MEMORY_MB:-$DEF_MEM}"
+DISK_GB="${DISK_GB:-$DEF_DISK}"
+STORAGE="${STORAGE:-local-lvm}"
+BRIDGE="${BRIDGE:-vmbr0}"
+MEDIA_ROOT="${MEDIA_ROOT:-/mnt/storage/dev-media}"
+SCRATCH_ROOT="${SCRATCH_ROOT:-/mnt/storage/dev-scratch}"
+BACKUP_ROOT="${BACKUP_ROOT:-/mnt/storage/dev-backups}"
+CONTROLARR_URL="${CONTROLARR_URL:-http://controlarr-dev.lan:8080}"
+PVE_NODE="${PVE_NODE:-$(hostname -s)}"
+RESTORE="${RESTORE:-0}"
+FORCE_PULL="${FORCE_PULL:-0}"
+GPU="${GPU:-}"
+TEMPLATE_DIR="${TEMPLATE_DIR:-/var/lib/vz/template/cache}"
+
+if [ -z "$CT_ID" ]; then
+  CT_ID="$(pvesh get /cluster/nextid)"
+fi
+TAR="$TEMPLATE_DIR/${SLUG}_oci.tar"
+
+echo "== Deploying $APP as $SLUG (CT $CT_ID) from OCI image $IMAGE"
+if [ ! -f "$TAR" ] || [ "$FORCE_PULL" = "1" ]; then
+  echo "Pulling OCI archive -> $TAR"
+  skopeo copy "docker://$IMAGE" "oci-archive:$TAR"
+fi
+
+pct create "$CT_ID" "local:vztmpl/$(basename "$TAR")" \
+  --hostname "$HOSTNAME_ARG" \
+  --cores "$CORES" --memory "$MEMORY_MB" --swap 512 \
+  --rootfs "$STORAGE:$DISK_GB" \
+  --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp,host-managed=1" \
+  --unprivileged 1 --onboot 1
+
+# Standard mount schema mp0..mp4
+[ -d "$MEDIA_ROOT/Movies" ] && pct set "$CT_ID" -mp0 "$MEDIA_ROOT/Movies,mp=/Media/Movies"
+[ -d "$MEDIA_ROOT/TV" ] && pct set "$CT_ID" -mp1 "$MEDIA_ROOT/TV,mp=/Media/TV"
+[ -d "$MEDIA_ROOT/Music" ] && pct set "$CT_ID" -mp2 "$MEDIA_ROOT/Music,mp=/Media/Music"
+[ -d "$SCRATCH_ROOT" ] && pct set "$CT_ID" -mp3 "$SCRATCH_ROOT,mp=/Scratch"
+[ -d "$BACKUP_ROOT" ] && pct set "$CT_ID" -mp4 "$BACKUP_ROOT,mp=/Backups"
+
+# Runtime env: PVE's OCI env import is not reliably applied to PID 1, so write
+# explicit lxc.environment.runtime lines (pmxcfs CT config).
+CONF="/etc/pve/nodes/$PVE_NODE/lxc/$CT_ID.conf"
+[ -f "$CONF" ] || CONF="/etc/pve/lxc/$CT_ID.conf"
+for kv in $ENV_DEFAULTS; do
+  echo "lxc.environment.runtime: $kv" >> "$CONF"
+done
+
+# GPU device passthrough (for tdarr-node etc.)
+add_gpu() {
+  if [ -d /dev/dri ]; then
+    echo "lxc.cgroup2.devices.allow: c 226:* rwm" >> "$CONF"
+    echo "lxc.mount.entry: /dev/dri dev/dri none bind,optional,create=dir" >> "$CONF"
+  fi
+  local devs=(/dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm /dev/nvidia-uvm-tools /dev/nvidia0 /dev/nvidia1 /dev/nvidia2 /dev/nvidia3)
+  if [ -e "${devs[0]}" ]; then
+    echo "lxc.cgroup2.devices.allow: c 195:* rwm" >> "$CONF"
+    echo "lxc.cgroup2.devices.allow: c 235:* rwm" >> "$CONF"
+    echo "lxc.cgroup2.devices.allow: c 237:* rwm" >> "$CONF"
+    for d in "${devs[@]}"; do
+      [ -e "$d" ] && echo "lxc.mount.entry: $d ${d#/} none bind,optional,create=file" >> "$CONF"
+    done
+  fi
+}
+if [ "$GPU" = "all" ] || [ "$GPU" = "dri" ] || [ "$GPU" = "nvidia" ] || [ "$APP" = "tdarr-node" ]; then
+  add_gpu
+fi
+
+pct start "$CT_ID"
+echo "Waiting for DHCP..."
+IP=""
+for i in $(seq 1 30); do
+  IP="$(pct config "$CT_ID" | sed -n 's/^net0:.*ip=\([0-9.]*\).*/\1/p' || true)"
+  if [ -z "$IP" ]; then
+    IP="$(pvesh get "/nodes/$PVE_NODE/lxc/$CT_ID/status/current" --output-format json 2>/dev/null | sed -n 's/.*"ip":"\([0-9.]*\)".*/\1/p' || true)"
+  fi
+  [ -n "$IP" ] && break
+  sleep 2
+done
+echo "CT $CT_ID started (IP: ${IP:-unknown})"
+
+# Register in controlarr
+if [ "$CONTROLARR_URL" != "none" ]; then
+  curl -fsS -m 5 -X POST "$CONTROLARR_URL/api/instances" -H 'content-type: application/json' \
+    -d "{\"slug\":\"$SLUG\",\"app\":\"$APP\",\"hostname\":\"$HOSTNAME_ARG.lan\",\"pve_node\":\"$PVE_NODE\",\"vmid\":$CT_ID,\"status\":\"running\",\"cores\":$CORES,\"memory_mb\":$MEMORY_MB,\"disk_gb\":$DISK_GB,\"restore_from_backup\":$([ "$RESTORE" = 1 ] && echo true || echo false)}" >/dev/null || echo "warning: controlarr registration failed"
+fi
+echo "Done. Open http://$HOSTNAME_ARG.lan:${WEB_PORT:-<port>}"

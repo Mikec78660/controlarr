@@ -3,7 +3,7 @@
 ## Goals
 
 - One installer run on a Proxmox node creates selected service LXCs.
-- Every LXC uses Docker for the service and shares a fixed mount-point schema.
+- Every service LXC is imported directly from its OCI image and shares a fixed mount-point schema. No Docker runs inside the LXC.
 - Shared media/scratch storage is NFS so LXCs can move between Proxmox hosts.
 - The controlarr LXC is the only stateful thing that needs a backup: it stores
   every other app's backups and can recreate any LXC from them.
@@ -13,12 +13,17 @@
 `installer/install-controllarr.sh` provisions the control LXC itself.
 `installer/deploy-service.sh` provisions a service LXC from a catalog entry:
 
-1. create unprivileged Debian LXC with DHCP, nesting=1, keyctl=1
-2. apply standard mount points mp0-mp4
-3. install Docker in the LXC
-4. run the service container (image, ports, volumes, env)
-5. configure the app backup target to /Backups
-6. register the instance with controlarr over its HTTP API using the DNS name
+1. pull the app image as an OCI archive into the Proxmox template cache (`skopeo copy docker://... oci-archive:...`) — or use a prebuilt archive
+2. `pct create` an unprivileged LXC directly from that OCI archive (PVE 9 imports the image, creates the base dirs and maps Entrypoint/Cmd to `lxc.init.cmd`; `cwd` from the image)
+3. apply standard mount points mp0-mp4 and runtime environment via `lxc.environment.runtime` lines in the CT config (Proxmox Options -> Environment)
+4. for GPU services (tdarr-node) append device passthrough: `/dev/dri` and/or `/dev/nvidia*` bind mounts + cgroup2 allow rules
+5. start the CT; the app runs as PID 1 (no Docker inside)
+6. configure the app backup target to /Backups
+7. register the instance with controlarr over its HTTP API using the DNS name
+
+Note: PVE's OCI `env:` import is not reliably applied to PID 1, so defaults
+(PUID/PGID/TZ and app-specific vars) are written explicitly as
+`lxc.environment.runtime:` lines.
 
 ## Addressing
 
