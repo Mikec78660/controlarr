@@ -26,8 +26,8 @@ esac
 
 SLUG="${2:-$DEFAULT_SLUG}"
 CT_ID="${3:-}"
-HOSTNAME_ARG="${HOSTNAME:-${SLUG}.lan}"
-HOSTNAME_ARG="${HOSTNAME_ARG%.lan}"
+CT_HOSTNAME="${CT_HOSTNAME:-${SLUG}.lan}"
+CT_HOSTNAME="${CT_HOSTNAME%.lan}"
 CORES="${CORES:-$DEF_CORES}"
 MEMORY_MB="${MEMORY_MB:-$DEF_MEM}"
 DISK_GB="${DISK_GB:-$DEF_DISK}"
@@ -55,7 +55,7 @@ if [ ! -f "$TAR" ] || [ "$FORCE_PULL" = "1" ]; then
 fi
 
 pct create "$CT_ID" "local:vztmpl/$(basename "$TAR")" \
-  --hostname "$HOSTNAME_ARG" \
+  --hostname "$CT_HOSTNAME" \
   --cores "$CORES" --memory "$MEMORY_MB" --swap 512 \
   --rootfs "$STORAGE:$DISK_GB" \
   --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp,host-managed=1" \
@@ -97,13 +97,10 @@ if [ "$GPU" = "all" ] || [ "$GPU" = "dri" ] || [ "$GPU" = "nvidia" ] || [ "$APP"
 fi
 
 pct start "$CT_ID"
-echo "Waiting for DHCP..."
+echo "Waiting for DHCP/DNS..."
 IP=""
 for i in $(seq 1 30); do
-  IP="$(pct config "$CT_ID" | sed -n 's/^net0:.*ip=\([0-9.]*\).*/\1/p' || true)"
-  if [ -z "$IP" ]; then
-    IP="$(pvesh get "/nodes/$PVE_NODE/lxc/$CT_ID/status/current" --output-format json 2>/dev/null | sed -n 's/.*"ip":"\([0-9.]*\)".*/\1/p' || true)"
-  fi
+  IP="$(getent hosts "$CT_HOSTNAME.lan" 2>/dev/null | awk '{print $1}' | head -1 || true)"
   [ -n "$IP" ] && break
   sleep 2
 done
@@ -112,6 +109,6 @@ echo "CT $CT_ID started (IP: ${IP:-unknown})"
 # Register in controlarr
 if [ "$CONTROLARR_URL" != "none" ]; then
   curl -fsS -m 5 -X POST "$CONTROLARR_URL/api/instances" -H 'content-type: application/json' \
-    -d "{\"slug\":\"$SLUG\",\"app\":\"$APP\",\"hostname\":\"$HOSTNAME_ARG.lan\",\"pve_node\":\"$PVE_NODE\",\"vmid\":$CT_ID,\"status\":\"running\",\"cores\":$CORES,\"memory_mb\":$MEMORY_MB,\"disk_gb\":$DISK_GB,\"restore_from_backup\":$([ "$RESTORE" = 1 ] && echo true || echo false)}" >/dev/null || echo "warning: controlarr registration failed"
+    -d "{\"slug\":\"$SLUG\",\"app\":\"$APP\",\"hostname\":\"$CT_HOSTNAME.lan\",\"pve_node\":\"$PVE_NODE\",\"vmid\":$CT_ID,\"status\":\"running\",\"cores\":$CORES,\"memory_mb\":$MEMORY_MB,\"disk_gb\":$DISK_GB,\"restore_from_backup\":$([ "$RESTORE" = 1 ] && echo true || echo false)}" >/dev/null || echo "warning: controlarr registration failed"
 fi
-echo "Done. Open http://$HOSTNAME_ARG.lan:${WEB_PORT:-<port>}"
+echo "Done. Open http://$CT_HOSTNAME.lan:${WEB_PORT:-<port>}"

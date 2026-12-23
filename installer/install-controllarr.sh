@@ -6,7 +6,7 @@
 set -euo pipefail
 
 CT_ID="${CT_ID:-$(pvesh get /cluster/nextid 2>/dev/null || echo 150)}"
-HOSTNAME="${HOSTNAME:-controlarr-dev}"
+CT_HOSTNAME="${CT_HOSTNAME:-controlarr-dev}"
 BRIDGE="${BRIDGE:-vmbr0}"
 STORAGE="${STORAGE:-local-lvm}"
 DISK_GB="${DISK_GB:-4}"
@@ -35,7 +35,7 @@ if pct status "$CT_ID" >/dev/null 2>&1; then
   pct start "$CT_ID" || true
 else
   pct create "$CT_ID" "local:vztmpl/$(basename "$TAR")" \
-    --hostname "$HOSTNAME" \
+    --hostname "$CT_HOSTNAME" \
     --cores "$CORES" --memory "$MEMORY_MB" --swap 512 \
     --rootfs "$STORAGE:$DISK_GB" \
     --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp,host-managed=1" \
@@ -61,4 +61,4 @@ EOF
 fi
 
 pct start "$CT_ID" || true
-echo "controlarr deployed in CT $CT_ID ($HOSTNAME). Open http://$HOSTNAME.lan:8080"
+echo "controlarr deployed in CT $CT_ID ($CT_HOSTNAME). Open http://$CT_HOSTNAME.lan:8080"
