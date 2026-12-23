@@ -32,7 +32,7 @@ Note: in `/opt/bitmagnet` the remotes are reversed vs the other forks —
   custom commits; bitmagnet has 3 linear feature commits on top of upstream main.
 - When fork images are added, add a GitHub Actions workflow that builds and pushes
   `ghcr.io/mikec78660/<service>:latest` and switch that service's `oci_image` in
-  `app/catalog.py` to our registry. controlarr and bitmagnet already publish via
+  `app/catalog.py` to our registry. controlarr publishes an OCI archive on the rolling release via
   `.github/workflows/docker.yml`.
 
 ## Install command
