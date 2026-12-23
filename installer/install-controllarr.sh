@@ -14,6 +14,8 @@ MEMORY_MB="${MEMORY_MB:-2048}"
 REPO_URL="${REPO_URL:-https://github.com/Mikec78660/controlarr.git}"
 BRANCH="${BRANCH:-main}"
 APP_DIR="/opt/controlarr"
+MEDIA_ROOT="${MEDIA_ROOT:-/mnt/storage/dev-media}"
+SCRATCH_ROOT="${SCRATCH_ROOT:-/mnt/storage/dev-scratch}"
 
 if pct status "$CT_ID" >/dev/null 2>&1; then
   echo "CT $CT_ID already exists; starting it"
@@ -34,6 +36,16 @@ else
     --onboot 1 \
     --ostype debian
   pct start "$CT_ID"
+fi
+
+# Standard mount schema mp0..mp3 (host-managed binds; NFS mounts live on the Proxmox host)
+if [ -d "$MEDIA_ROOT/Movies" ]; then
+  pct set "$CT_ID" -mp0 "$MEDIA_ROOT/Movies,mp=/Media/Movies" >/dev/null 2>&1 || true
+  pct set "$CT_ID" -mp1 "$MEDIA_ROOT/TV,mp=/Media/TV" >/dev/null 2>&1 || true
+  pct set "$CT_ID" -mp2 "$MEDIA_ROOT/Music,mp=/Media/Music" >/dev/null 2>&1 || true
+fi
+if [ -d "$SCRATCH_ROOT" ]; then
+  pct set "$CT_ID" -mp3 "$SCRATCH_ROOT,mp=/Scratch" >/dev/null 2>&1 || true
 fi
 
 echo "Waiting for DHCP lease..."

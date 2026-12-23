@@ -29,8 +29,13 @@ CT hostname, so all integration URLs use hostnames: `http://sonarr.lan:8989`,
 ## Storage
 
 - Dev shares live on pve-1 (`pve-1.lan`), under `/mnt/storage/dev-*`.
-- Media and scratch are NFS exports mounted into LXCs via fstab or Proxmox NFS
-  storage, so host migration does not depend on local paths.
+- Media and scratch are NFS exports mounted on the Proxmox host (e.g. under
+  /mnt/pve/<share>) and bound into LXCs as standard Proxmox mount points:
+  mp0=/Media/Movies, mp1=/Media/TV, mp2=/Media/Music, mp3=/Scratch.
+- Unprivileged LXCs cannot mount NFS themselves: even with features mount=nfs
+  the kernel refuses mount(2) for the nfs fstype inside a user namespace
+  (EPERM). Host-managed NFS mount + Proxmox mp bind is the portable, working
+  method; keep the mount definition per node (installer ensures it).
 - Backups: each app's config backup directory is pointed at `/Backups` (mp4).
   controlarr serves this directory over NFS (or host bind on a single node during
   dev) and triggers backups through each app's API.
