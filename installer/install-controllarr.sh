@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Provision the controlarr LXC on a Proxmox node and start the control app.
+# Usage (on Proxmox host): bash installer/install-controllarr.sh
+set -euo pipefail
+
+CT_ID="${CT_ID:-150}"
+HOSTNAME="${HOSTNAME:-controlarr-dev}"
+BRIDGE="${BRIDGE:-vmbr0}"
+STORAGE="${STORAGE:-local-lvm}"
+TEMPLATE="${TEMPLATE:-local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst}"
+DISK_GB="${DISK_GB:-8}"
+CORES="${CORES:-2}"
+MEMORY_MB="${MEMORY_MB:-2048}"
+REPO_URL="${REPO_URL:-https://github.com/Mikec78660/controlarr.git}"
+BRANCH="${BRANCH:-main}"
+APP_DIR="/opt/controlarr"
+
+if pct status "$CT_ID" >/dev/null 2>&1; then
+  echo "CT $CT_ID already exists; starting it"
+  pct start "$CT_ID" || true
+else
+  if ! pveam list "$(echo $STORAGE | cut -d: -f1)" 2>/dev/null | grep -q "$(basename $TEMPLATE)"; then
+    echo "Template $TEMPLATE not found; check pveam available and download it first" >&2
+    exit 1
+  fi
+  pct create "$CT_ID" "$TEMPLATE" \
+    --hostname "$HOSTNAME" \
+    --cores "$CORES" --memory "$MEMORY_MB" --swap 512 \
+    --rootfs "$STORAGE:$DISK_GB" \
+    --bridge "$BRIDGE" --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp,type=veth" \
+    --features nesting=1,keyctl=1 \
+    --unprivileged 1 \
+    --onboot 1 \
+    --ostype debian
+  pct start "$CT_ID"
+fi
+
+echo "Waiting for DHCP lease..."
+for i in $(seq 1 30); do
+  IP=$(pct exec "$CT_ID" -- sh -c "hostname -I 2>/dev/null | awk '{print $1}'" 2>/dev/null || true)
+  [ -n "$IP" ] && break
+  sleep 2
+done
+echo "CT $CT_ID IP: ${IP:-unknown}"
+
+pct exec "$CT_ID" -- sh -c '
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq ca-certificates curl git docker.io docker-compose-plugin >/dev/null
+  systemctl enable --now docker
+'
+
+pct exec "$CT_ID" -- sh -c "
+  rm -rf $APP_DIR
+  git clone -q --branch $BRANCH $REPO_URL $APP_DIR
+  cd $APP_DIR
+  mkdir -p data backups
+  docker compose up -d --build
+"
+echo "controlarr deployed in CT $CT_ID ($HOSTNAME). Open http://$HOSTNAME.lan:8080"

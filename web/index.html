@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>controlarr</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="dot"></span> controlarr</div>
+    <nav>
+      <a href="#dashboard" class="active">Dashboard</a>
+      <a href="#apps">Apps</a>
+      <a href="#storage">Storage</a>
+      <a href="#backups">Backups</a>
+      <a href="#settings">Settings</a>
+    </nav>
+    <div class="foot">Proxmox media stack</div>
+  </aside>
+  <main>
+    <header>
+      <h1>Dashboard</h1>
+      <div class="pill" id="health-pill">checking…</div>
+    </header>
+    <section class="stats" id="stats"></section>
+    <section>
+      <h2>Services</h2>
+      <div class="grid" id="services"></div>
+    </section>
+    <section>
+      <h2>Instances</h2>
+      <div class="grid" id="instances"></div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

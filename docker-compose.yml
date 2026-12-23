@@ -1,0 +1,15 @@
+services:
+  controlarr:
+    build: .
+    image: controlarr:dev
+    container_name: controlarr
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+      - ./backups:/backups
+    environment:
+      CONTROLARR_DB: /data/controlarr.db
+      CONTROLARR_BACKUP_ROOT: /backups
+      WEB_DIR: /app/web
