@@ -51,6 +51,16 @@ def _host_backup_root() -> str:
     return _setting("host_backup_root", "CONTROLARR_HOST_BACKUP_ROOT", "/mnt/storage/controlarr-backups")
 
 
+def _webui_url(inst: dict) -> str | None:
+    """Public web UI URL for an instance, when the service catalog defines a port."""
+    svc = catalog.SERVICES.get(inst.get("app")) or {}
+    port = svc.get("web_port")
+    if not port:
+        return None
+    host = (inst.get("hostname") or f"{inst.get('slug')}.lan").strip().rstrip("/")
+    return f"http://{host}:{port}"
+
+
 async def _deploy_instance(slug: str):
     """Provision an LXC from the service OCI image through the Proxmox API."""
     try:
@@ -164,18 +174,18 @@ async def _deploy_instance(slug: str):
         db.save_instance(inst)
         _log("info", f"deploy {slug}: LXC {vmid} created")
 
-        # 4. Configure standard mounts and runtime environment (keep imported OCI env).
+        # 4. Configure runtime environment + Proxmox notes (API token is fine).
         cfg_data: dict[str, Any] = {}
         media = _host_media_root()
         scratch = _host_scratch_root()
         backups = _host_backup_root()
-        cfg_data.update({
+        mount_cfg = {
             "mp0": f"{media}/Movies,mp=/Media/Movies",
             "mp1": f"{media}/TV,mp=/Media/TV",
             "mp2": f"{media}/Music,mp=/Media/Music",
             "mp3": f"{scratch},mp=/Scratch",
             "mp4": f"{backups},mp=/Backups",
-        })
+        }
         try:
             cur = await client.lxc_config(node, vmid)
             env_pairs: dict[str, str] = {}
@@ -191,13 +201,35 @@ async def _deploy_instance(slug: str):
             _log("warn", f"deploy {slug}: could not read existing OCI env: {e}")
             if svc.get("env"):
                 cfg_data["env"] = "\0".join(f"{k}={v}" for k, v in svc["env"].items())
+        web_url = _webui_url(inst)
+        if web_url:
+            cfg_data["description"] = f"{svc.get('name', inst.get('app'))}: {web_url}"
+        if cfg_data:
+            try:
+                upid = await client.lxc_update_config(node, vmid, cfg_data)
+                if isinstance(upid, str) and upid.startswith("UPID"):
+                    await client.wait_task(node, upid, timeout=180)
+                _log("info", f"deploy {slug}: environment and Proxmox notes configured")
+            except Exception as e:  # noqa: BLE001
+                _log("warn", f"deploy {slug}: environment/notes apply warning: {e}")
+        # Host bind mounts are only allowed for a root@pam password ticket on PVE;
+        # API tokens (root@pam!token) get 403 even with full permissions.
         try:
-            upid = await client.lxc_update_config(node, vmid, cfg_data)
+            upid = await client.lxc_update_config(node, vmid, mount_cfg)
             if isinstance(upid, str) and upid.startswith("UPID"):
                 await client.wait_task(node, upid, timeout=180)
-            _log("info", f"deploy {slug}: mounts and environment configured")
+            _log("info", f"deploy {slug}: mounts configured: " + ", ".join(f"{k}={v}" for k, v in mount_cfg.items()))
         except Exception as e:  # noqa: BLE001
-            _log("warn", f"deploy {slug}: config apply warning: {e}")
+            msg = str(e)
+            mount_desc = ", ".join(f"{k}={v}" for k, v in mount_cfg.items())
+            if "root@pam" in msg or "403" in msg or "only allowed for root" in msg:
+                _log(
+                    "error",
+                    f"deploy {slug}: mounts not applied — Proxmox requires the root@pam password ticket for bind mounts; "
+                    f"set Proxmox root password in Settings. Tried: {mount_desc}. Error: {e}",
+                )
+            else:
+                _log("warn", f"deploy {slug}: mounts config failed: {e}")
         if svc.get("needs_gpu"):
             gpu_cfg = {}
             for idx, dev in enumerate([
@@ -584,6 +616,8 @@ async def get_catalog():
 @app.get("/api/instances")
 async def get_instances():
     instances = await _sync_instance_statuses(db.list_instances())
+    for inst in instances:
+        inst["web_url"] = _webui_url(inst)
     return {"instances": instances}
 
 
@@ -639,6 +673,7 @@ async def get_instance(slug: str):
     inst = db.get_instance(slug)
     if not inst:
         raise HTTPException(404, "instance not found")
+    inst["web_url"] = _webui_url(inst)
     return {"instance": inst}
 
 

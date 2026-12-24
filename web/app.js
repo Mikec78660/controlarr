@@ -89,6 +89,7 @@ async function refresh() {
     const stopDisabled = !up;
     const rebootDisabled = !up;
     const backupDisabled = !up;
+    const webUrl = i.web_url || (svc.web_port ? `http://${i.hostname}:${svc.web_port}` : null);
     return `<div class="svc" data-slug="${i.slug}">
       <h3><span class="status-dot ${dotCls}"></span>${i.slug}</h3>
       <p>${svc.name || i.app} · ${i.hostname}${i.vmid ? ' · CT ' + i.vmid : ''}</p>
@@ -99,6 +100,7 @@ async function refresh() {
         ${i.autogrow_enabled ? '<span class="tag">autogrow</span>' : ''}
       </div>
       <div class="svc-actions">
+        ${webUrl ? `<a class="btn primary" href="${webUrl}" target="_blank" rel="noopener">Open WebUI</a>` : ''}
         <button onclick="openEdit('${i.slug}')">Settings</button>
         ${canDeploy ? `<button class="primary" onclick="deployInst('${i.slug}')" ${busy ? 'disabled' : ''}>${busy ? 'Deploying…' : (i.vmid ? 'Re-deploy LXC' : 'Deploy LXC')}</button>` : ''}
         <button onclick="backup('${i.slug}')" ${backupDisabled ? 'disabled' : ''}>Backup</button>

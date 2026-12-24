@@ -13,14 +13,14 @@ APP="${1:?usage: deploy-service.sh <app> [slug] [ct-id]}"
 DEFAULT_SLUG="$APP"
 DEF_TAR_URL=""
 case "$APP" in
-  sonarr)      DEFAULT_SLUG=sonarr;      IMAGE="lscr.io/linuxserver/sonarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
-  radarr)      DEFAULT_SLUG=radarr;      IMAGE="lscr.io/linuxserver/radarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
-  lidarr)      DEFAULT_SLUG=lidarr;      IMAGE="lscr.io/linuxserver/lidarr:latest";      DEF_CORES=1; DEF_MEM=1024; DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
-  prowlarr)    DEFAULT_SLUG=prowlarr;    IMAGE="lscr.io/linuxserver/prowlarr:latest";    DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
-  qbittorrent) DEFAULT_SLUG=qbittorrent; IMAGE="lscr.io/linuxserver/qbittorrent:latest"; DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw WEBUI_PORT=8080" ;;
-  tdarr)       DEFAULT_SLUG=tdarr;       IMAGE="ghcr.io/haveagitgat/tdarr:latest";       DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; ENV_DEFAULTS="TZ=Europe/Warsaw serverPort=8266 webUIPort=8265" ;;
+  sonarr)      DEFAULT_SLUG=sonarr;      IMAGE="lscr.io/linuxserver/sonarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; WEB_PORT=8989; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  radarr)      DEFAULT_SLUG=radarr;      IMAGE="lscr.io/linuxserver/radarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; WEB_PORT=7878; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  lidarr)      DEFAULT_SLUG=lidarr;      IMAGE="lscr.io/linuxserver/lidarr:latest";      DEF_CORES=1; DEF_MEM=1024; DEF_DISK=4; WEB_PORT=8686; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  prowlarr)    DEFAULT_SLUG=prowlarr;    IMAGE="lscr.io/linuxserver/prowlarr:latest";    DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; WEB_PORT=9696; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  qbittorrent) DEFAULT_SLUG=qbittorrent; IMAGE="lscr.io/linuxserver/qbittorrent:latest"; DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; WEB_PORT=8080; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw WEBUI_PORT=8080" ;;
+  tdarr)       DEFAULT_SLUG=tdarr;       IMAGE="ghcr.io/haveagitgat/tdarr:latest";       DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; WEB_PORT=8265; ENV_DEFAULTS="TZ=Europe/Warsaw serverPort=8266 webUIPort=8265" ;;
   tdarr-node)  DEFAULT_SLUG=tdarr-node;  IMAGE="ghcr.io/haveagitgat/tdarr_node:latest";  DEF_CORES=1; DEF_MEM=2048; DEF_DISK=2; ENV_DEFAULTS="TZ=Europe/Warsaw serverURL=http://tdarr.lan:8266 nodeName=tdarr-node" ;;
-  bitmagnet)   DEFAULT_SLUG=bitmagnet;   IMAGE="ghcr.io/mikec78660/bitmagnet:latest";   DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; ENV_DEFAULTS="TZ=Europe/Warsaw"; DEF_TAR_URL="https://github.com/Mikec78660/bitmagnet/releases/download/rolling/bitmagnet_latest.tar" ;;
+  bitmagnet)   DEFAULT_SLUG=bitmagnet;   IMAGE="ghcr.io/mikec78660/bitmagnet:latest";   DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; WEB_PORT=3333; ENV_DEFAULTS="TZ=Europe/Warsaw"; DEF_TAR_URL="https://github.com/Mikec78660/bitmagnet/releases/download/rolling/bitmagnet_latest.tar" ;;
   bitmagnet-db) DEFAULT_SLUG=bitmagnet-db; IMAGE="postgres:16"; DEF_CORES=1; DEF_MEM=512; DEF_DISK=4; ENV_DEFAULTS="POSTGRES_DB=bitmagnet POSTGRES_USER=postgres" ;;
   *) echo "unknown app: $APP" >&2; exit 2 ;;
 esac
@@ -105,6 +105,9 @@ if [ "$GPU" = "all" ] || [ "$GPU" = "dri" ] || [ "$GPU" = "nvidia" ] || [ "$APP"
 fi
 
 pct start "$CT_ID"
+if [ -n "${WEB_PORT:-}" ]; then
+  pct set "$CT_ID" --description "http://$CT_HOSTNAME.lan:$WEB_PORT" >/dev/null 2>&1 || true
+fi
 echo "Waiting for DHCP/DNS..."
 IP=""
 for i in $(seq 1 30); do

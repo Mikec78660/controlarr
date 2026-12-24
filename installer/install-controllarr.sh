@@ -85,6 +85,7 @@ if [ -n "${PVE_API_URL:-}" ] && ! grep -q 'CONTROLARR_PVE_URL' "$CONF"; then
 fi
 
 pct start "$CT_ID" || true
+pct set "$CT_ID" --description "controlarr: http://$CT_HOSTNAME.lan:8080" >/dev/null 2>&1 || true
 
 # Mount controlarr's backups NFS export on the host; service LXCs bind this host
 # path as mp4=/Backups. Backups themselves live on the controlarr CT rootfs.

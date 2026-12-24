@@ -33,6 +33,9 @@ button { background:var(--panel2); color:var(--text); border:1px solid var(--lin
 button:hover { border-color:#36506b; }
 button:disabled { opacity:.4; cursor:not-allowed; }
 button.primary { background:rgba(74,222,128,.12); border-color:rgba(74,222,128,.35); color:var(--accent); }
+a.btn { display:inline-block; background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:7px 10px; font-size:12px; cursor:pointer; text-decoration:none; }
+a.btn:hover { border-color:#36506b; }
+a.btn.primary { background:rgba(74,222,128,.12); border-color:rgba(74,222,128,.35); color:var(--accent); }
 button.danger { background:rgba(248,113,113,.1); border-color:rgba(248,113,113,.3); color:var(--err); }
 button.icon { background:none; border:none; color:var(--muted); font-size:20px; padding:0 4px; }
 .empty { color:var(--muted); font-size:13px; padding:14px; border:1px dashed var(--line); border-radius:10px; }
