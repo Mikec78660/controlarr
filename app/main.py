@@ -18,6 +18,289 @@ WEB_DIR = Path(os.environ.get("WEB_DIR", Path(__file__).resolve().parent.parent 
 BACKUP_ROOT = Path(os.environ.get("CONTROLARR_BACKUP_ROOT", "/backups"))
 MEDIA_ROOT = Path(os.environ.get("CONTROLARR_MEDIA_ROOT", "/Media"))
 AUTOGROW_INTERVAL = int(os.environ.get("CONTROLARR_AUTOGROW_INTERVAL", "300"))
+TEMPLATE_STORAGE = os.environ.get("CONTROLARR_TEMPLATE_STORAGE", "local")
+_DEPLOYING: set[str] = set()
+
+
+def _log(level: str, message: str):
+    """Write an action to the controlarr events log (and container stdout)."""
+    db.add_event(level, message)
+    print(f"[{level}] {message}", flush=True)
+
+
+def _setting(name, env_name=None, default=None):
+    val = db.get_setting(name)
+    if val:
+        return val
+    if env_name:
+        env_val = os.environ.get(env_name)
+        if env_val:
+            return env_val
+    return default
+
+
+def _host_media_root() -> str:
+    return _setting("host_media_root", "CONTROLARR_HOST_MEDIA_ROOT", "/mnt/storage/dev-media")
+
+
+def _host_scratch_root() -> str:
+    return _setting("host_scratch_root", "CONTROLARR_HOST_SCRATCH_ROOT", "/mnt/storage/dev-scratch")
+
+
+def _host_backup_root() -> str:
+    return _setting("host_backup_root", "CONTROLARR_HOST_BACKUP_ROOT", "/mnt/storage/dev-backups")
+
+
+async def _deploy_instance(slug: str):
+    """Provision an LXC from the service OCI image through the Proxmox API."""
+    try:
+        inst = db.get_instance(slug)
+        if not inst:
+            return
+        svc = catalog.SERVICES.get(inst["app"]) or {}
+        client = _client()
+        node = inst.get("pve_node") or _local_node()
+        if not client:
+            raise RuntimeError("Proxmox API not configured (set pve_url and API token in Settings)")
+        if not node:
+            raise RuntimeError("no Proxmox node selected")
+        if inst.get("status") != "deploying":
+            inst["status"] = "deploying"
+            db.save_instance(inst)
+        _log("info", f"deploy {slug}: started ({inst['app']}) on node {node}")
+
+        # 1. Make sure the OCI template is on the target node.
+        filename = f"{slug}_oci.tar"
+        template_present = False
+        try:
+            content = await client._get(
+                f"/nodes/{node}/storage/{TEMPLATE_STORAGE}/content?content=vztmpl"
+            )
+            for c in content or []:
+                if str(c.get("volid", "")).endswith("/" + filename) or c.get("volname") == filename:
+                    template_present = True
+                    break
+        except Exception as e:  # noqa: BLE001
+            _log("warn", f"deploy {slug}: template list failed on {node}: {e}")
+
+        if template_present:
+            _log("info", f"deploy {slug}: template {filename} already on {node}")
+        else:
+            local_tar = Path("/tmp") / filename
+            try:
+                if svc.get("oci_tar_url"):
+                    _log("info", f"deploy {slug}: downloading OCI archive {svc['oci_tar_url']}")
+                    async with httpx.AsyncClient(timeout=900, follow_redirects=True) as hc:
+                        async with hc.stream("GET", svc["oci_tar_url"]) as r:
+                            r.raise_for_status()
+                            with open(local_tar, "wb") as fh:
+                                async for chunk in r.aiter_bytes():
+                                    fh.write(chunk)
+                else:
+                    image = svc.get("oci_image")
+                    if not image:
+                        raise RuntimeError(f"service {inst['app']} has no oci_image")
+                    _log("info", f"deploy {slug}: pulling {image} with skopeo")
+                    proc = await asyncio.create_subprocess_exec(
+                        "skopeo", "copy", f"docker://{image}", f"oci-archive:{local_tar}",
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    )
+                    _out, err = await proc.communicate()
+                    if proc.returncode != 0:
+                        raise RuntimeError(f"skopeo failed: {err.decode(errors='replace')[-800:]}")
+                size_mb = local_tar.stat().st_size / 1048576
+                _log("info", f"deploy {slug}: uploading {filename} ({size_mb:.1f} MB) to {node}:{TEMPLATE_STORAGE}")
+                upid = await client.upload_vztmpl(node, TEMPLATE_STORAGE, filename, str(local_tar))
+                await client.wait_task(node, upid, timeout=900)
+                _log("info", f"deploy {slug}: template uploaded on {node}")
+            finally:
+                try:
+                    local_tar.unlink()
+                except OSError:
+                    pass
+
+        # 2. Pick a rootfs storage that supports container volumes.
+        storage = "local-lvm"
+        try:
+            storages = await client._get(f"/nodes/{node}/storage")
+            candidates = []
+            for s in storages or []:
+                content_types = str(s.get("content", "")).split(",")
+                if "rootdir" in content_types and s.get("active", 1):
+                    candidates.append(s.get("storage"))
+            if candidates:
+                for pref in ("local-lvm", "local-zfs", "ocilocal"):
+                    if pref in candidates:
+                        storage = pref
+                        break
+                else:
+                    storage = candidates[0]
+        except Exception as e:  # noqa: BLE001
+            _log("warn", f"deploy {slug}: storage lookup failed, using {storage}: {e}")
+
+        # 3. Create the container.
+        if inst.get("vmid"):
+            vmid = int(inst["vmid"])
+        else:
+            vmid = int(await client.next_id())
+        _log("info", f"deploy {slug}: creating LXC {vmid} from {filename} ({inst['disk_gb']}G on {storage})")
+        create_data = {
+            "vmid": vmid,
+            "ostemplate": f"{TEMPLATE_STORAGE}:vztmpl/{filename}",
+            "hostname": (inst.get("hostname") or f"{slug}.lan").removesuffix(".lan"),
+            "cores": int(inst.get("cores") or 1),
+            "memory": int(inst.get("memory_mb") or 512),
+            "swap": 512,
+            "rootfs": f"{storage}:{inst.get('disk_gb') or 4}",
+            "net0": "name=eth0,bridge=vmbr0,ip=dhcp,host-managed=1",
+            "unprivileged": 1,
+            "onboot": 1,
+        }
+        upid = await client.lxc_create(node, create_data)
+        await client.wait_task(node, upid, timeout=300)
+        inst = db.get_instance(slug) or inst
+        inst["vmid"] = vmid
+        inst["pve_node"] = node
+        db.save_instance(inst)
+        _log("info", f"deploy {slug}: LXC {vmid} created")
+
+        # 4. Configure standard mounts and runtime environment (keep imported OCI env).
+        cfg_data: dict[str, Any] = {}
+        media = _host_media_root()
+        scratch = _host_scratch_root()
+        backups = _host_backup_root()
+        cfg_data.update({
+            "mp0": f"{media}/Movies,mp=/Media/Movies",
+            "mp1": f"{media}/TV,mp=/Media/TV",
+            "mp2": f"{media}/Music,mp=/Media/Music",
+            "mp3": f"{scratch},mp=/Scratch",
+            "mp4": f"{backups},mp=/Backups",
+        })
+        try:
+            cur = await client.lxc_config(node, vmid)
+            env_pairs: dict[str, str] = {}
+            for part in str(cur.get("env") or "").split("\0"):
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    env_pairs[k] = v
+            for k, v in (svc.get("env") or {}).items():
+                env_pairs[str(k)] = str(v)
+            if env_pairs:
+                cfg_data["env"] = "\0".join(f"{k}={v}" for k, v in env_pairs.items())
+        except Exception as e:  # noqa: BLE001
+            _log("warn", f"deploy {slug}: could not read existing OCI env: {e}")
+            if svc.get("env"):
+                cfg_data["env"] = "\0".join(f"{k}={v}" for k, v in svc["env"].items())
+        try:
+            upid = await client.lxc_update_config(node, vmid, cfg_data)
+            if isinstance(upid, str) and upid.startswith("UPID"):
+                await client.wait_task(node, upid, timeout=180)
+            _log("info", f"deploy {slug}: mounts and environment configured")
+        except Exception as e:  # noqa: BLE001
+            _log("warn", f"deploy {slug}: config apply warning: {e}")
+        if svc.get("needs_gpu"):
+            gpu_cfg = {}
+            for idx, dev in enumerate([
+                "/dev/dri", "/dev/nvidiactl", "/dev/nvidia0",
+                "/dev/nvidia-uvm", "/dev/nvidia-uvm-tools", "/dev/nvidia-modeset",
+            ]):
+                gpu_cfg[f"dev{idx}"] = dev
+            try:
+                upid = await client.lxc_update_config(node, vmid, gpu_cfg)
+                if isinstance(upid, str) and upid.startswith("UPID"):
+                    await client.wait_task(node, upid, timeout=180)
+                _log("info", f"deploy {slug}: GPU devices passed through")
+            except Exception as e:  # noqa: BLE001
+                _log("warn", f"deploy {slug}: GPU passthrough config failed: {e}")
+
+        # 5. Start the container.
+        _log("info", f"deploy {slug}: starting LXC {vmid}")
+        upid = await client.lxc_start(node, vmid)
+        await client.wait_task(node, upid, timeout=300)
+        inst = db.get_instance(slug) or inst
+        inst["vmid"] = vmid
+        inst["pve_node"] = node
+        inst["status"] = "running"
+        db.save_instance(inst)
+        _log("info", f"deploy {slug}: complete — CT {vmid} running on {node}")
+    except Exception as e:  # noqa: BLE001
+        _log("error", f"deploy {slug} failed: {e}")
+        inst = db.get_instance(slug)
+        if inst:
+            inst["status"] = "error"
+            db.save_instance(inst)
+    finally:
+        _DEPLOYING.discard(slug)
+
+
+def _start_deploy(slug: str):
+    if slug in _DEPLOYING:
+        return False
+    _DEPLOYING.add(slug)
+    asyncio.create_task(_deploy_instance(slug))
+    return True
+
+
+async def _sync_instance_statuses(instances: list[dict]) -> list[dict]:
+    """Refresh instance existence/state from Proxmox without blocking the UI."""
+    client = _client()
+    if not client:
+        for inst in instances:
+            inst["exists"] = bool(inst.get("vmid"))
+        return instances
+    try:
+        resources = await client.cluster_resources()
+    except Exception:  # noqa: BLE001
+        for inst in instances:
+            inst["exists"] = bool(inst.get("vmid"))
+        return instances
+    by_vmid: dict[int, dict] = {}
+    by_name: dict[str, dict] = {}
+    for r in resources or []:
+        if r.get("type") != "lxc":
+            continue
+        try:
+            vm = int(r.get("vmid"))
+        except (TypeError, ValueError):
+            continue
+        by_vmid[vm] = r
+        if r.get("name"):
+            by_name[str(r["name"])] = r
+    for inst in instances:
+        if inst.get("status") == "deploying":
+            inst["exists"] = bool(inst.get("vmid"))
+            continue
+        vmid = inst.get("vmid")
+        res = by_vmid.get(int(vmid)) if vmid else None
+        # Adopt an existing CT by container name if the DB record lost its vmid.
+        if not res and not vmid:
+            short = (inst.get("hostname") or "").removesuffix(".lan")
+            match = by_name.get(inst["slug"]) or (by_name.get(short) if short else None)
+            if match:
+                res = match
+                vmid = int(match["vmid"])
+                inst["vmid"] = vmid
+                inst["pve_node"] = match.get("node") or inst.get("pve_node")
+                db.save_instance(inst)
+                _log("info", f"instance {inst['slug']}: linked existing LXC {vmid} on {inst['pve_node']}")
+        old = inst.get("status")
+        if not vmid:
+            inst["exists"] = False
+            inst.setdefault("status", "planned")
+            continue
+        if not res:
+            live = "missing"
+            inst["exists"] = False
+        else:
+            inst["exists"] = True
+            live = "running" if res.get("status") == "running" else "stopped"
+            if res.get("node"):
+                inst["pve_node"] = res.get("node")
+        inst["status"] = live
+        if live != old:
+            db.update_instance_status(inst["slug"], live)
+            _log("info" if live == "running" else "warn", f"instance {inst['slug']} status: {old} -> {live}")
+    return instances
 
 VIDEO_EXTENSIONS = {
     ".mkv", ".mp4", ".avi", ".mov", ".m4v", ".wmv", ".ts", ".m2ts", ".webm",
@@ -124,17 +407,6 @@ def _library_stats(refresh: bool = False) -> dict:
     data = _scan_library()
     _LIBRARY_CACHE.update(ts=now, data=data)
     return data
-
-
-def _setting(name, env_name=None, default=None):
-    val = db.get_setting(name)
-    if val:
-        return val
-    if env_name:
-        env_val = os.environ.get(env_name)
-        if env_val:
-            return env_val
-    return default
 
 
 def _client():
@@ -289,6 +561,7 @@ class InstanceIn(BaseModel):
     autogrow_threshold: int | None = None
     autogrow_increment_gb: float | None = None
     restore_from_backup: bool | None = None
+    deploy: bool | None = None
 
 
 @app.get("/api/health")
@@ -309,7 +582,8 @@ async def get_catalog():
 
 @app.get("/api/instances")
 async def get_instances():
-    return {"instances": db.list_instances()}
+    instances = await _sync_instance_statuses(db.list_instances())
+    return {"instances": instances}
 
 
 @app.post("/api/instances")
@@ -328,9 +602,35 @@ async def upsert_instance(body: InstanceIn):
     payload["autogrow_threshold"] = body.autogrow_threshold or 90
     payload["autogrow_increment_gb"] = body.autogrow_increment_gb or 0.5
     payload["restore_from_backup"] = bool(body.restore_from_backup)
+    payload["pve_node"] = body.pve_node or _local_node() or None
+    want_deploy = body.deploy is True
+    if want_deploy and not payload.get("vmid"):
+        payload["status"] = "deploying"
     db.save_instance(payload)
-    db.add_event("info", f"instance {body.slug} saved ({body.status}, restore={payload['restore_from_backup']})")
+    _log("info", f"instance {body.slug} saved ({payload['status']}, restore={payload['restore_from_backup']})")
+    if want_deploy:
+        if _start_deploy(body.slug):
+            _log("info", f"deploy {body.slug}: queued on node {payload.get('pve_node')}")
+        return {"ok": True, "instance": db.get_instance(body.slug), "deploying": True}
     return {"ok": True, "instance": payload}
+
+
+@app.post("/api/instances/{slug}/deploy")
+async def deploy_instance(slug: str):
+    inst = db.get_instance(slug)
+    if not inst:
+        raise HTTPException(404, "instance not found")
+    if inst.get("status") == "deploying" or slug in _DEPLOYING:
+        return {"ok": True, "deploying": True}
+    if inst.get("vmid") and inst.get("status") in ("running", "stopped"):
+        raise HTTPException(400, f"LXC {inst['vmid']} already exists for {slug}")
+    inst["status"] = "deploying"
+    if not inst.get("pve_node"):
+        inst["pve_node"] = _local_node() or None
+    db.save_instance(inst)
+    _log("info", f"deploy {slug}: queued on node {inst.get('pve_node')}")
+    _start_deploy(slug)
+    return {"ok": True, "deploying": True, "instance": db.get_instance(slug)}
 
 
 @app.get("/api/instances/{slug}")
@@ -391,6 +691,7 @@ async def patch_instance(slug: str, body: InstancePatch):
 async def remove_instance(slug: str):
     if not db.delete_instance(slug):
         raise HTTPException(404, "instance not found")
+    _log("info", f"instance {slug} removed from controlarr (LXC not deleted)")
     return {"ok": True}
 
 
@@ -545,8 +846,9 @@ async def get_backup(slug: str):
 
 
 @app.get("/api/events")
-async def list_events():
-    return {"events": db.list_events()}
+async def list_events(limit: int = 200):
+    limit = max(1, min(int(limit or 200), 1000))
+    return {"events": db.list_events(limit)}
 
 
 @app.get("/api/settings")
@@ -555,6 +857,9 @@ async def get_settings():
         "pve_url": _setting("pve_url", "CONTROLARR_PVE_URL", ""),
         "pve_node": _setting("pve_node", None, os.environ.get("CONTROLARR_PVE_NODE", "")),
         "domain": db.get_setting("domain", "lan"),
+        "host_media_root": _host_media_root(),
+        "host_scratch_root": _host_scratch_root(),
+        "host_backup_root": _host_backup_root(),
         "pve_token_id_set": bool(_setting("pve_token_id", "CONTROLARR_PVE_TOKEN_ID")),
         "pve_token_secret_set": bool(_setting("pve_token_secret", "CONTROLARR_PVE_TOKEN_SECRET")),
     }
@@ -564,6 +869,9 @@ class SettingsIn(BaseModel):
     pve_url: str | None = None
     pve_node: str | None = None
     domain: str | None = None
+    host_media_root: str | None = None
+    host_scratch_root: str | None = None
+    host_backup_root: str | None = None
     pve_token_id: str | None = None
     pve_token_secret: str | None = None
 

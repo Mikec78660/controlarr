@@ -5,7 +5,7 @@ async function api(url, opts={}) {
   return r.json();
 }
 function mb(bytes) { if (!bytes) return '0 B'; const u=['B','KB','MB','GB','TB']; let i=0; let v=bytes; while (v>=1024 && i<u.length-1) { v/=1024; i++; } return v.toFixed(i?1:0)+' '+u[i]; }
-let state = { services:{}, mounts:{}, instances:[], backups:[], backupFiles:[], settings:{}, nodes:[], library:{} };
+let state = { services:{}, mounts:{}, instances:[], backups:[], backupFiles:[], settings:{}, nodes:[], library:{}, events:[] };
 
 function fillNodeSelect(selected) {
   const sel = $('#deploy-form').pve_node;
@@ -40,12 +40,13 @@ async function refresh() {
   hp.textContent = health.ok ? 'online' : 'offline';
   hp.className = 'pill ' + (health.ok ? 'ok' : 'err');
 
-  const [cat, inst, bk, st, pn, lib] = await Promise.all([
+  const [cat, inst, bk, st, pn, lib, ev] = await Promise.all([
     api('/api/catalog'), api('/api/instances'), api('/api/backups'), api('/api/settings'),
     api('/api/pve/nodes').catch(() => ({ nodes: [] })),
-    api('/api/library').catch(() => ({}))
+    api('/api/library').catch(() => ({})),
+    api('/api/events?limit=200').catch(() => ({ events: [] }))
   ]);
-  state = { services: cat.services, mounts: cat.mounts, instances: inst.instances, backups: bk.backups, backupFiles: bk.files || [], settings: st, nodes: pn.nodes || [], library: lib || {} };
+  state = { services: cat.services, mounts: cat.mounts, instances: inst.instances, backups: bk.backups, backupFiles: bk.files || [], settings: st, nodes: pn.nodes || [], library: lib || {}, events: ev.events || [] };
 
   const running = state.instances.filter(i => i.status === 'running').length;
   const backupCount = state.backups.length;
@@ -77,26 +78,44 @@ async function refresh() {
     </div>`).join('');
 
   $('#instance-grid').innerHTML = state.instances.length ? state.instances.map(i => {
-    const cls = i.status === 'running' ? 'green' : (i.status === 'stopped' ? 'red' : '');
+    const live = i.status;
+    const up = live === 'running';
+    const busy = live === 'deploying';
+    const down = !up && !busy;
+    const dotCls = up ? 'green' : (busy ? 'warn' : 'red');
+    const label = (i.exists === false && live === 'planned') ? 'not created' : live;
     const svc = state.services[i.app] || {};
-    return `<div class="svc">
-      <h3>${i.slug}</h3>
-      <p>${svc.name || i.app} · ${i.hostname}</p>
+    const canDeploy = busy || !i.vmid || ['planned', 'error', 'missing'].includes(live);
+    const startDisabled = up || busy;
+    const stopDisabled = !up;
+    const rebootDisabled = !up;
+    const backupDisabled = !up;
+    return `<div class="svc" data-slug="${i.slug}">
+      <h3><span class="status-dot ${dotCls}"></span>${i.slug}</h3>
+      <p>${svc.name || i.app} · ${i.hostname}${i.vmid ? ' · CT ' + i.vmid : ''}</p>
       <div class="meta">
-        <span class="tag ${cls}">${i.status}</span>
+        <span class="tag ${up ? 'green' : (busy ? 'warn' : 'red')}">${label}</span>
         <span class="tag">${i.cores} vCPU · ${i.memory_mb} MB · ${i.disk_gb} GB</span>
+        ${i.pve_node ? `<span class="tag">${i.pve_node}</span>` : ''}
         ${i.autogrow_enabled ? '<span class="tag">autogrow</span>' : ''}
       </div>
       <div class="svc-actions">
         <button onclick="openEdit('${i.slug}')">Settings</button>
-        ${i.status === 'running' ? `<button onclick="backup('${i.slug}')">Backup</button>` : ''}
-        <button onclick="power('${i.slug}','start')">Start</button>
-        <button onclick="power('${i.slug}','stop')">Stop</button>
-        <button onclick="power('${i.slug}','reboot')">Reboot</button>
+        ${canDeploy ? `<button class="primary" onclick="deployInst('${i.slug}')" ${busy ? 'disabled' : ''}>${busy ? 'Deploying…' : (i.vmid ? 'Re-deploy LXC' : 'Deploy LXC')}</button>` : ''}
+        <button onclick="backup('${i.slug}')" ${backupDisabled ? 'disabled' : ''}>Backup</button>
+        <button onclick="power('${i.slug}','start')" ${startDisabled ? 'disabled' : ''}>Start</button>
+        <button onclick="power('${i.slug}','stop')" ${stopDisabled ? 'disabled' : ''}>Stop</button>
+        <button onclick="power('${i.slug}','reboot')" ${rebootDisabled ? 'disabled' : ''}>Reboot</button>
         <button class="danger" onclick="removeInst('${i.slug}')">Remove</button>
       </div>
     </div>`;
   }).join('') : '<div class="empty">No instances yet — deploy a service above.</div>';
+
+  const evs = state.events || [];
+  $('#log-list').innerHTML = evs.length ? evs.map(e => {
+    const ts = new Date(e.ts * 1000).toLocaleString();
+    return `<div class="list-row log-row"><span><span class="log-level ${e.level}">${e.level.toUpperCase()}</span> ${e.message}</span><span class="sub">${ts}</span></div>`;
+  }).join('') : '<div class="empty">No log entries yet.</div>';
 
   const bf = state.backupFiles || [];
   $('#backup-list').innerHTML = bf.length ? bf.map(b => `
@@ -105,7 +124,7 @@ async function refresh() {
     : '<div class="empty">No backups in the backup store yet.</div>';
 
   const f = $('#settings-form');
-  for (const k of ['pve_url','pve_node','domain']) if (document.activeElement?.name !== k) f[k].value = state.settings[k] || '';
+  for (const k of ['pve_url','pve_node','domain','host_media_root','host_scratch_root','host_backup_root']) if (document.activeElement?.name !== k) f[k].value = state.settings[k] || '';
   if (document.activeElement?.name !== 'pve_token_id') f.pve_token_id.placeholder = state.settings.pve_token_id_set ? 'configured (leave blank to keep)' : 'root@pam!controlarr';
   if (document.activeElement?.name !== 'pve_token_secret') f.pve_token_secret.placeholder = state.settings.pve_token_secret_set ? 'configured (leave blank to keep)' : 'token secret';
 }
@@ -149,15 +168,23 @@ $('#deploy-form').addEventListener('submit', async e => {
   const body = {
     app: f.app.value, slug: f.slug.value, hostname: f.hostname.value || (f.slug.value + '.lan'),
     cores: Number(f.cores.value), memory_mb: Number(f.memory_mb.value), disk_gb: Number(f.disk_gb.value),
-    pve_node: f.pve_node.value || null, status: 'planned',
+    pve_node: f.pve_node.value || null, status: 'planned', deploy: true,
     autogrow_enabled: f.autogrow_enabled.checked,
     autogrow_threshold: Number(f.autogrow_threshold.value), autogrow_increment_gb: Number(f.autogrow_increment_gb.value),
     restore_from_backup: f.restore_from_backup.checked
   };
-  try { await api('/api/instances', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });
-    $('#deploy-modal').classList.add('hidden'); refresh();
-  } catch (err) { alert('Deploy save failed: ' + err.message); }
+  try {
+    await api('/api/instances', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });
+    $('#deploy-modal').classList.add('hidden');
+    refresh();
+  } catch (err) { alert('Deploy failed: ' + err.message); }
 });
+window.deployInst = async (slug) => {
+  try {
+    await api('/api/instances/' + encodeURIComponent(slug) + '/deploy', { method: 'POST' });
+    refresh();
+  } catch (e) { alert('Deploy failed: ' + e.message); }
+};
 window.openEdit = function(slug) {
   const inst = state.instances.find(i => i.slug === slug);
   if (!inst) return;
@@ -216,7 +243,7 @@ $('#settings-form').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
   const body = {};
-  for (const k of ['pve_url','pve_node','domain','pve_token_id','pve_token_secret']) {
+  for (const k of ['pve_url','pve_node','domain','host_media_root','host_scratch_root','host_backup_root','pve_token_id','pve_token_secret']) {
     const v = f[k].value.trim();
     if (k === 'pve_token_secret' && !v) continue;
     if (k === 'pve_token_id' && state.settings.pve_token_id_set && !v) continue;
@@ -227,4 +254,4 @@ $('#settings-form').addEventListener('submit', async e => {
   } catch (err) { alert('Settings failed: ' + err.message); }
 });
 refresh().catch(e => { $('#health-pill').textContent = 'error'; console.error(e); });
-setInterval(() => refresh().catch(() => {}), 10000);
+setInterval(() => refresh().catch(() => {}), 5000);

@@ -31,6 +31,7 @@ h2 { font-size:14px; text-transform:uppercase; letter-spacing:.08em; color:var(-
 .svc-actions { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
 button { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:7px 10px; font-size:12px; cursor:pointer; }
 button:hover { border-color:#36506b; }
+button:disabled { opacity:.4; cursor:not-allowed; }
 button.primary { background:rgba(74,222,128,.12); border-color:rgba(74,222,128,.35); color:var(--accent); }
 button.danger { background:rgba(248,113,113,.1); border-color:rgba(248,113,113,.3); color:var(--err); }
 button.icon { background:none; border:none; color:var(--muted); font-size:20px; padding:0 4px; }
@@ -52,3 +53,13 @@ input { background:var(--panel2); border:1px solid var(--line); border-radius:8p
 .check.hidden { display:none; }
 .modal-foot { display:flex; justify-content:space-between; align-items:center; gap:12px; }
 .note { color:var(--warn); font-size:12px; }
+.status-dot { width:9px; height:9px; border-radius:50%; display:inline-block; margin-right:7px; vertical-align:middle; }
+.status-dot.green { background:var(--accent); box-shadow:0 0 8px rgba(74,222,128,.7); }
+.status-dot.red { background:var(--err); box-shadow:0 0 8px rgba(248,113,113,.7); }
+.status-dot.warn { background:var(--warn); box-shadow:0 0 8px rgba(251,191,36,.7); }
+.logs { max-height:520px; overflow:auto; }
+.log-row { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; align-items:flex-start; }
+.log-level { font-weight:700; margin-right:6px; }
+.log-level.info { color:var(--accent2); }
+.log-level.warn { color:var(--warn); }
+.log-level.error { color:var(--err); }
