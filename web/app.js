@@ -5,7 +5,8 @@ async function api(url, opts={}) {
   return r.json();
 }
 function mb(bytes) { if (!bytes) return '0 B'; const u=['B','KB','MB','GB','TB']; let i=0; let v=bytes; while (v>=1024 && i<u.length-1) { v/=1024; i++; } return v.toFixed(i?1:0)+' '+u[i]; }
-let state = { services:{}, mounts:{}, instances:[], backups:[], backupFiles:[], settings:{}, nodes:[], library:{}, events:[] };
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+let state = { services:{}, mounts:{}, instances:[], backups:[], backupFiles:[], settings:{}, nodes:[], library:{}, events:[], keys:[] };
 
 function fillNodeSelect(selected) {
   const sel = $('#deploy-form').pve_node;
@@ -40,13 +41,14 @@ async function refresh() {
   hp.textContent = health.ok ? 'online' : 'offline';
   hp.className = 'pill ' + (health.ok ? 'ok' : 'err');
 
-  const [cat, inst, bk, st, pn, lib, ev] = await Promise.all([
+  const [cat, inst, bk, st, pn, lib, ev, keys] = await Promise.all([
     api('/api/catalog'), api('/api/instances'), api('/api/backups'), api('/api/settings'),
     api('/api/pve/nodes').catch(() => ({ nodes: [] })),
     api('/api/library').catch(() => ({})),
-    api('/api/events?limit=200').catch(() => ({ events: [] }))
+    api('/api/events?limit=200').catch(() => ({ events: [] })),
+    api('/api/keys').catch(() => ({ keys: [] }))
   ]);
-  state = { services: cat.services, mounts: cat.mounts, instances: inst.instances, backups: bk.backups, backupFiles: bk.files || [], settings: st, nodes: pn.nodes || [], library: lib || {}, events: ev.events || [] };
+  state = { services: cat.services, mounts: cat.mounts, instances: inst.instances, backups: bk.backups, backupFiles: bk.files || [], settings: st, nodes: pn.nodes || [], library: lib || {}, events: ev.events || [], keys: keys.keys || [] };
 
   const running = state.instances.filter(i => i.status === 'running').length;
   const backupCount = state.backups.length;
@@ -112,6 +114,18 @@ async function refresh() {
     </div>`;
   }).join('') : '<div class="empty">No instances yet — deploy a service above.</div>';
 
+  const keyRows = state.keys || [];
+  $('#api-key-list').innerHTML = keyRows.length ? keyRows.map(k => {
+    const key = k.api_key || '';
+    const keyHtml = key
+      ? `<code>${esc(key)}</code><button onclick="copyText(this.dataset.value)" data-value="${esc(key)}">Copy</button>`
+      : '<span class="sub">not discovered yet — click Sync services now</span>';
+    return `<div class="list-row key-row">
+      <span><strong>${esc(k.name)}</strong> · ${esc(k.slug)} <span class="sub">(${esc(k.kind)})</span><br><span class="sub">${esc(k.url || '')}</span></span>
+      <span class="key-cell">${keyHtml}</span>
+    </div>`;
+  }).join('') : '<div class="empty">No Arr/Prowlarr instances yet.</div>';
+
   const evs = state.events || [];
   $('#log-list').innerHTML = evs.length ? evs.map(e => {
     const ts = new Date(e.ts * 1000).toLocaleString();
@@ -157,6 +171,9 @@ window.openDeploy = function(appId) {
   $('#deploy-title').textContent = 'Deploy ' + s.name;
   $('#restore-row').classList.add('hidden');
   f.restore_from_backup.checked = false;
+  const isQbt = s.webui_auth === 'qbittorrent';
+  $('#deploy-default-download-row').classList.toggle('hidden', !isQbt);
+  if (isQbt) f.default_download_client.checked = true;
   $('#deploy-note').textContent = '';
   $('#deploy-rootpw-note').classList.toggle('hidden', !!state.settings.pve_root_password_set);
   $('#deploy-modal').classList.remove('hidden');
@@ -199,6 +216,7 @@ $('#deploy-form').addEventListener('submit', async e => {
       alert('Set a WebUI password for qBittorrent (or set a default WebUI password in Settings).');
       return;
     }
+    if (svc.webui_auth === 'qbittorrent') cfg.default_download_client = f.default_download_client.checked;
     if (Object.keys(cfg).length) body.config = cfg;
   }
   try {
@@ -212,6 +230,22 @@ window.deployInst = async (slug) => {
     await api('/api/instances/' + encodeURIComponent(slug) + '/deploy', { method: 'POST' });
     refresh();
   } catch (e) { alert('Deploy failed: ' + e.message); }
+};
+window.copyText = async (v) => {
+  try { await navigator.clipboard.writeText(v); }
+  catch (e) { window.prompt('Copy:', v); }
+};
+window.syncServices = async () => {
+  const btn = $('#sync-services-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+  try {
+    await api('/api/autoconfigure', { method: 'POST' });
+    setTimeout(() => refresh().catch(() => {}), 1500);
+  } catch (e) {
+    alert('Sync failed: ' + e.message);
+  } finally {
+    setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = 'Sync services now'; } }, 2500);
+  }
 };
 window.openEdit = function(slug) {
   const inst = state.instances.find(i => i.slug === slug);
@@ -229,6 +263,9 @@ window.openEdit = function(slug) {
   f.api_key.value = '';
   f.api_key.placeholder = keySet ? 'configured (leave blank to keep)' : 'not set — required for manual backups';
   const svc = state.services[inst.app] || {};
+  const isQbt = svc.webui_auth === 'qbittorrent';
+  $('#edit-default-download-row').classList.toggle('hidden', !isQbt);
+  if (isQbt) f.default_download_client.checked = !(inst.config && inst.config.default_download_client === false);
   const webuiRow = $('#edit-webui-fields');
   if (svc.webui_auth) {
     webuiRow.classList.remove('hidden');
@@ -258,6 +295,10 @@ $('#edit-form').addEventListener('submit', async e => {
   if (key) body.config = { api_key: key };
   const inst = state.instances.find(i => i.slug === f.slug.value);
   const svc = (inst && state.services[inst.app]) || {};
+  const isQbt = svc.webui_auth === 'qbittorrent';
+  if (isQbt) {
+    body.config = { ...(body.config || {}), default_download_client: f.default_download_client.checked };
+  }
   let webuiChanged = false;
   if (svc.webui_auth) {
     const cfg = { ...(body.config || {}) };

@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import catalog, db
+from . import autoconfig, catalog, db
 from .proxmox import ProxmoxClient
 
 WEB_DIR = Path(os.environ.get("WEB_DIR", Path(__file__).resolve().parent.parent / "web"))
@@ -71,8 +71,8 @@ import sys
 
 conf = pathlib.Path(os.environ.get("CONTROLARR_QBT_CONF", "/config/qBittorrent/qBittorrent.conf"))
 migration = os.environ.get("CONTROLARR_QBT_MIGRATION", "12")
-save_path = os.environ.get("CONTROLARR_QBT_SAVE_PATH", "/downloads/")
-temp_path = os.environ.get("CONTROLARR_QBT_TEMP_PATH", "/downloads/incomplete/")
+save_path = os.environ.get("CONTROLARR_QBT_SAVE_PATH", "/Scratch/")
+temp_path = os.environ.get("CONTROLARR_QBT_TEMP_PATH", "/Scratch/incomplete/")
 temp_enabled = os.environ.get("CONTROLARR_QBT_TEMP_ENABLED", "").lower() == "true"
 webui_port = os.environ.get("QBT_WEBUI_PORT") or os.environ.get("WEBUI_PORT") or "8080"
 user = os.environ.get("CONTROLARR_WEBUI_USER", "").strip()
@@ -166,16 +166,16 @@ def _qbt_profile(inst: dict) -> dict[str, str]:
         return {
             "conf": "/config/qBittorrent/config/qBittorrent.conf",
             "migration": "9999",
-            "save_path": "/downloads",
-            "temp_path": "/downloads/temp",
+            "save_path": "/Scratch",
+            "temp_path": "/Scratch/temp",
             "temp_enabled": "true",
             "exec": "/sbin/tini -g -- /entrypoint.sh",
         }
     return {
         "conf": "/config/qBittorrent/qBittorrent.conf",
         "migration": "12",
-        "save_path": "/downloads/",
-        "temp_path": "/downloads/incomplete/",
+        "save_path": "/Scratch/",
+        "temp_path": "/Scratch/incomplete/",
         "temp_enabled": "false",
         "exec": "/init",
     }
@@ -229,6 +229,7 @@ def _public_instance(inst: dict) -> dict:
     cfg = dict(out.get("config") or {})
     pwd_hash = cfg.pop("webui_password_hash", None)
     cfg.pop("webui_password", None)
+    cfg.pop("webui_password_secret", None)
     out["config"] = cfg
     out["webui_password_set"] = bool(pwd_hash)
     out["webui_username"] = cfg.get("webui_username") or _default_webui_username()
@@ -245,9 +246,13 @@ def _consume_webui_secrets(incoming: dict | None, existing: dict | None = None) 
             cfg["webui_username"] = username
         else:
             cfg.pop("webui_username", None)
+    data.pop("webui_password_secret", None)
     password = data.pop("webui_password", None)
     if password:
         cfg["webui_password_hash"] = _pbkdf2_hash(str(password))
+        # Needed for service-to-service setup (qBittorrent download client credentials);
+        # hidden from all public API responses.
+        cfg["webui_password_secret"] = str(password)
     cfg.update(data)
     return cfg
 
@@ -509,6 +514,7 @@ async def _deploy_instance(slug: str):
         inst["status"] = "running"
         db.save_instance(inst)
         _log("info", f"deploy {slug}: complete — CT {vmid} running on {node}")
+        autoconfig.schedule(reason=f"deploy {slug}", wait_slug=slug)
     except Exception as e:  # noqa: BLE001
         _log("error", f"deploy {slug} failed: {e}")
         inst = db.get_instance(slug)
@@ -985,6 +991,9 @@ async def patch_instance(slug: str, body: InstancePatch):
                     db.add_event("info", f"{slug}: WebUI credentials staged; reboot the instance to apply")
         except Exception as e:  # noqa: BLE001
             db.add_event("warn", f"settings apply failed for {slug}: {e}")
+    svc = catalog.SERVICES.get(inst.get("app")) or {}
+    if svc.get("webui_auth") == "qbittorrent" and not webui_changed and "default_download_client" in incoming_cfg:
+        autoconfig.schedule(reason=f"settings {slug}")
     db.add_event("info", f"instance {slug} settings updated")
     return {"ok": True, "instance": _public_instance(inst)}
 
@@ -1056,6 +1065,9 @@ async def _power(slug: str, action: str):
         db.add_event("warn", f"power {action} failed for {slug}: {e}")
         raise HTTPException(502, str(e)) from e
     db.add_event("info", f"instance {slug} {action}")
+    svc = catalog.SERVICES.get(inst.get("app")) or {}
+    if action in ("start", "reboot") and (svc.get("arr_kind") or svc.get("webui_auth") == "qbittorrent"):
+        autoconfig.schedule(reason=f"{action} {slug}", wait_slug=slug)
     return {"ok": True, "action": action}
 
 
@@ -1148,6 +1160,38 @@ async def backup_instance(slug: str):
     return {"ok": True, "backup": result}
 
 
+@app.get("/api/keys")
+async def list_api_keys():
+    """Central list of Arr/Prowlarr URLs and API keys for wiring other services."""
+    rows = []
+    for inst in db.list_instances():
+        svc = catalog.SERVICES.get(inst.get("app")) or {}
+        kind = svc.get("arr_kind")
+        if kind not in autoconfig.ARR_API:
+            continue
+        cfg = inst.get("config") or {}
+        rows.append({
+            "slug": inst["slug"],
+            "app": inst["app"],
+            "name": svc.get("name") or inst["app"],
+            "kind": kind,
+            "hostname": inst.get("hostname"),
+            "url": _webui_url(inst),
+            "api_key": cfg.get("api_key") or "",
+            "api_key_source": cfg.get("api_key_source") or ("manual" if cfg.get("api_key") else ""),
+            "api_root": autoconfig._api_root(inst, kind),
+            "status": inst.get("status"),
+        })
+    rows.sort(key=lambda r: r["slug"])
+    return {"keys": rows}
+
+
+@app.post("/api/autoconfigure")
+async def trigger_autoconfigure():
+    autoconfig.schedule(reason="manual")
+    return {"ok": True, "scheduled": True}
+
+
 @app.get("/api/instances/{slug}/status")
 async def instance_status(slug: str):
     inst = db.get_instance(slug)
@@ -1226,6 +1270,7 @@ async def put_settings(body: SettingsIn):
         db.set_setting("webui_default_username", username or "admin")
     if webui_password:
         db.set_setting("webui_default_password_hash", _pbkdf2_hash(str(webui_password)))
+        db.set_setting("webui_default_password_secret", str(webui_password))
     for k, v in data.items():
         db.set_setting(k, v)
     return await get_settings()
