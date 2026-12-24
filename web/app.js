@@ -81,12 +81,11 @@ async function refresh() {
     const live = i.status;
     const up = live === 'running';
     const busy = live === 'deploying';
-    const down = !up && !busy;
     const dotCls = up ? 'green' : (busy ? 'warn' : 'red');
     const label = (i.exists === false && live === 'planned') ? 'not created' : live;
     const svc = state.services[i.app] || {};
     const canDeploy = busy || !i.vmid || ['planned', 'error', 'missing'].includes(live);
-    const startDisabled = up || busy;
+    const startDisabled = up || busy || i.exists === false;
     const stopDisabled = !up;
     const rebootDisabled = !up;
     const backupDisabled = !up;
@@ -127,6 +126,7 @@ async function refresh() {
   for (const k of ['pve_url','pve_node','domain','host_media_root','host_scratch_root','host_backup_root']) if (document.activeElement?.name !== k) f[k].value = state.settings[k] || '';
   if (document.activeElement?.name !== 'pve_token_id') f.pve_token_id.placeholder = state.settings.pve_token_id_set ? 'configured (leave blank to keep)' : 'root@pam!controlarr';
   if (document.activeElement?.name !== 'pve_token_secret') f.pve_token_secret.placeholder = state.settings.pve_token_secret_set ? 'configured (leave blank to keep)' : 'token secret';
+  if (document.activeElement?.name !== 'pve_root_password') f.pve_root_password.placeholder = state.settings.pve_root_password_set ? 'configured (leave blank to keep)' : 'not set — needed for bind mounts/GPU';
 }
 
 window.openDeploy = function(appId) {
@@ -243,14 +243,15 @@ $('#settings-form').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
   const body = {};
-  for (const k of ['pve_url','pve_node','domain','host_media_root','host_scratch_root','host_backup_root','pve_token_id','pve_token_secret']) {
+  for (const k of ['pve_url','pve_node','domain','host_media_root','host_scratch_root','host_backup_root','pve_token_id','pve_token_secret','pve_root_password']) {
     const v = f[k].value.trim();
     if (k === 'pve_token_secret' && !v) continue;
+    if (k === 'pve_root_password' && !v) continue;
     if (k === 'pve_token_id' && state.settings.pve_token_id_set && !v) continue;
     body[k] = v;
   }
   try { await api('/api/settings', { method:'PUT', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });
-    f.pve_token_secret.value = ''; refresh();
+    f.pve_token_secret.value = ''; f.pve_root_password.value = ''; refresh();
   } catch (err) { alert('Settings failed: ' + err.message); }
 });
 refresh().catch(e => { $('#health-pill').textContent = 'error'; console.error(e); });

@@ -413,9 +413,10 @@ def _client():
     url = _setting("pve_url", "CONTROLARR_PVE_URL")
     tid = _setting("pve_token_id", "CONTROLARR_PVE_TOKEN_ID")
     sec = _setting("pve_token_secret", "CONTROLARR_PVE_TOKEN_SECRET")
-    if not (url and tid and sec):
+    root_pw = _setting("pve_root_password", "CONTROLARR_PVE_ROOT_PASSWORD")
+    if not (url and (root_pw or (tid and sec))):
         return None
-    return ProxmoxClient(url, tid, sec)
+    return ProxmoxClient(url, tid or "", sec or "", root_password=root_pw or None)
 
 
 def _local_node():
@@ -862,6 +863,7 @@ async def get_settings():
         "host_backup_root": _host_backup_root(),
         "pve_token_id_set": bool(_setting("pve_token_id", "CONTROLARR_PVE_TOKEN_ID")),
         "pve_token_secret_set": bool(_setting("pve_token_secret", "CONTROLARR_PVE_TOKEN_SECRET")),
+        "pve_root_password_set": bool(_setting("pve_root_password", "CONTROLARR_PVE_ROOT_PASSWORD")),
     }
 
 
@@ -874,6 +876,7 @@ class SettingsIn(BaseModel):
     host_backup_root: str | None = None
     pve_token_id: str | None = None
     pve_token_secret: str | None = None
+    pve_root_password: str | None = None
 
 
 @app.put("/api/settings")
