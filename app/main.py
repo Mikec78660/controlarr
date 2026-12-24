@@ -480,13 +480,21 @@ async def backup_instance(slug: str):
             dl_path = backup.get("path") or ""
             if not dl_path.startswith("/"):
                 dl_path = "/" + dl_path
-            dl = await client.get(f"{base}{dl_path}", headers=headers)
+            dl = None
+            for _ in range(30):
+                dl = await client.get(f"{base}{dl_path}", headers=headers)
+                if dl.status_code == 200 and dl.content:
+                    break
+                await asyncio.sleep(1)
+            if dl is None:
+                raise HTTPException(504, "backup download failed")
             dl.raise_for_status()
+            content = dl.content
             filename = os.path.basename(backup.get("name") or dl_path.split("/")[-1])
             dest_dir = BACKUP_ROOT / slug
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest = dest_dir / filename
-            dest.write_bytes(dl.content)
+            dest.write_bytes(content)
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
@@ -496,11 +504,11 @@ async def backup_instance(slug: str):
         "slug": slug,
         "name": filename,
         "path": str(dest),
-        "bytes": len(dl.content),
+        "bytes": len(content),
         "time": backup.get("time"),
         "type": backup.get("type"),
     }
-    db.add_event("info", f"backup created for {slug}: {filename} ({len(dl.content)} bytes)")
+    db.add_event("info", f"backup created for {slug}: {filename} ({len(content)} bytes)")
     return {"ok": True, "backup": result}
 
 
