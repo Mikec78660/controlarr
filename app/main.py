@@ -68,7 +68,12 @@ _QBT_WEBUI_INIT = r'''import os
 import pathlib
 import sys
 
-conf = pathlib.Path("/config/qBittorrent/qBittorrent.conf")
+conf = pathlib.Path(os.environ.get("CONTROLARR_QBT_CONF", "/config/qBittorrent/qBittorrent.conf"))
+migration = os.environ.get("CONTROLARR_QBT_MIGRATION", "12")
+save_path = os.environ.get("CONTROLARR_QBT_SAVE_PATH", "/downloads/")
+temp_path = os.environ.get("CONTROLARR_QBT_TEMP_PATH", "/downloads/incomplete/")
+temp_enabled = os.environ.get("CONTROLARR_QBT_TEMP_ENABLED", "").lower() == "true"
+webui_port = os.environ.get("QBT_WEBUI_PORT") or os.environ.get("WEBUI_PORT") or "8080"
 user = os.environ.get("CONTROLARR_WEBUI_USER", "").strip()
 hash_value = os.environ.get("CONTROLARR_WEBUI_HASH", "").strip()
 if not user or not hash_value:
@@ -85,13 +90,16 @@ if conf.exists():
 else:
     conf.write_text(
         "[LegalNotice]\nAccepted=true\n\n"
-        "[Meta]\nMigrationVersion=12\n\n"
+        "[Meta]\nMigrationVersion=" + migration + "\n\n"
         "[BitTorrent]\n"
-        "Session\\DefaultSavePath=/downloads/\n"
-        "Session\\TempPath=/downloads/incomplete/\n\n"
-        "[WebUI]\n"
+        "Session\\DefaultSavePath=" + save_path + "\n"
+        "Session\\Port=6881\n"
+        "Session\\TempPath=" + temp_path + "\n"
+        + ("Session\\TempPathEnabled=true\n" if temp_enabled else "")
+        + "\n[WebUI]\n"
         "Address=*\n"
         "ServerDomains=*\n"
+        "Port=" + webui_port + "\n"
     )
 text = conf.read_text()
 lines = text.splitlines()
@@ -150,9 +158,32 @@ def _pbkdf2_hash(password: str) -> str:
     return f"{base64.b64encode(salt).decode()}:{base64.b64encode(key).decode()}"
 
 
-def _qbt_entrypoint() -> str:
+def _qbt_profile(inst: dict) -> dict[str, str]:
+    """Runtime layout differences between LinuxServer and official qBittorrent images."""
+    svc = catalog.SERVICES.get(inst.get("app")) or {}
+    if svc.get("qbt_variant") == "official":
+        return {
+            "conf": "/config/qBittorrent/config/qBittorrent.conf",
+            "migration": "9999",
+            "save_path": "/downloads",
+            "temp_path": "/downloads/temp",
+            "temp_enabled": "true",
+            "exec": "/sbin/tini -g -- /entrypoint.sh",
+        }
+    return {
+        "conf": "/config/qBittorrent/qBittorrent.conf",
+        "migration": "12",
+        "save_path": "/downloads/",
+        "temp_path": "/downloads/incomplete/",
+        "temp_enabled": "false",
+        "exec": "/init",
+    }
+
+
+def _qbt_entrypoint(inst: dict) -> str:
     blob = base64.b64encode(_QBT_WEBUI_INIT.encode()).decode()
-    return f"/bin/sh -c 'echo {blob} | base64 -d | python3 -; exec /init'"
+    profile = _qbt_profile(inst)
+    return f"/bin/sh -c 'echo {blob} | base64 -d | python3 -; exec {profile['exec']}'"
 
 
 def _default_webui_username() -> str:
@@ -176,9 +207,18 @@ def _qbt_config_env(inst: dict) -> tuple[dict[str, str], str | None]:
     username, hash_value, _source = _webui_credentials(inst)
     if not hash_value:
         return {}, None
+    profile = _qbt_profile(inst)
     return (
-        {"CONTROLARR_WEBUI_USER": username, "CONTROLARR_WEBUI_HASH": hash_value},
-        _qbt_entrypoint(),
+        {
+            "CONTROLARR_WEBUI_USER": username,
+            "CONTROLARR_WEBUI_HASH": hash_value,
+            "CONTROLARR_QBT_CONF": profile["conf"],
+            "CONTROLARR_QBT_MIGRATION": profile["migration"],
+            "CONTROLARR_QBT_SAVE_PATH": profile["save_path"],
+            "CONTROLARR_QBT_TEMP_PATH": profile["temp_path"],
+            "CONTROLARR_QBT_TEMP_ENABLED": profile["temp_enabled"],
+        },
+        _qbt_entrypoint(inst),
     )
 
 
