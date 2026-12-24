@@ -326,8 +326,10 @@ async def _sync_download_clients(
         for f in tmpl.get("fields") or []:
             name = str(f.get("name") or "")
             low = name.lower()
-            if "category" in low and "imported" not in low:
-                overrides[name] = kind
+            if "category" in low:
+                # Use the instance slug for both the normal and post-import category so
+                # multiple instances of the same Arr app never share a download queue.
+                overrides[name] = arr["slug"]
 
         match = None
         for dc in existing:
