@@ -41,3 +41,6 @@ class ProxmoxClient:
 
     async def lxc_resize(self, node, vmid, disk="rootfs", size="+0.5G"):
         return await self._request("PUT", f"/nodes/{node}/lxc/{vmid}/resize", data={"disk": disk, "size": size})
+
+    async def lxc_update_config(self, node, vmid, data):
+        return await self._request("PUT", f"/nodes/{node}/lxc/{vmid}/config", data=data)

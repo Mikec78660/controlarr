@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,7 +16,114 @@ from .proxmox import ProxmoxClient
 
 WEB_DIR = Path(os.environ.get("WEB_DIR", Path(__file__).resolve().parent.parent / "web"))
 BACKUP_ROOT = Path(os.environ.get("CONTROLARR_BACKUP_ROOT", "/backups"))
+MEDIA_ROOT = Path(os.environ.get("CONTROLARR_MEDIA_ROOT", "/Media"))
 AUTOGROW_INTERVAL = int(os.environ.get("CONTROLARR_AUTOGROW_INTERVAL", "300"))
+
+VIDEO_EXTENSIONS = {
+    ".mkv", ".mp4", ".avi", ".mov", ".m4v", ".wmv", ".ts", ".m2ts", ".webm",
+    ".flv", ".mpg", ".mpeg", ".vob", ".rmvb", ".divx", ".3gp",
+}
+AUDIO_EXTENSIONS = {
+    ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma",
+    ".alac", ".ape", ".aiff", ".aif", ".dsf", ".mka",
+}
+_LIBRARY_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_LIBRARY_TTL = 60.0
+
+
+def _has_ext(name: str, exts: set[str]) -> bool:
+    return os.path.splitext(name)[1].lower() in exts
+
+
+def _count_dir(root: Path) -> tuple[int, int]:
+    """Return (top_level_dirs, matching_media_files_recursive)."""
+    if not root.exists():
+        return 0, 0
+    try:
+        top_dirs = sum(1 for e in os.scandir(root) if e.is_dir() and not e.name.startswith("."))
+    except OSError:
+        top_dirs = 0
+    return top_dirs, 0
+
+
+def _scan_library(root: Path = MEDIA_ROOT) -> dict:
+    movies_root = root / "Movies"
+    tv_root = root / "TV"
+    music_root = root / "Music"
+
+    # Movies: folders containing at least one video; loose videos at root count too.
+    movies = 0
+    if movies_root.exists():
+        try:
+            for entry in os.scandir(movies_root):
+                if entry.name.startswith("."):
+                    continue
+                if entry.is_dir():
+                    found = False
+                    for _r, _d, files in os.walk(entry.path):
+                        if any(_has_ext(f, VIDEO_EXTENSIONS) for f in files):
+                            found = True
+                            break
+                    if found:
+                        movies += 1
+                elif entry.is_file() and _has_ext(entry.name, VIDEO_EXTENSIONS):
+                    movies += 1
+        except OSError:
+            pass
+
+    # TV: top-level show folders; episodes = video files anywhere under TV.
+    shows = 0
+    episodes = 0
+    if tv_root.exists():
+        try:
+            shows = sum(1 for e in os.scandir(tv_root) if e.is_dir() and not e.name.startswith("."))
+            for _r, _d, files in os.walk(tv_root):
+                episodes += sum(1 for f in files if _has_ext(f, VIDEO_EXTENSIONS))
+        except OSError:
+            pass
+
+    # Music: top-level = artists, second-level = albums, audio files = songs.
+    artists = 0
+    albums = 0
+    songs = 0
+    if music_root.exists():
+        try:
+            for artist in os.scandir(music_root):
+                if artist.name.startswith(".") or not artist.is_dir():
+                    continue
+                artists += 1
+                try:
+                    albums += sum(1 for e in os.scandir(artist.path) if e.is_dir() and not e.name.startswith("."))
+                except OSError:
+                    pass
+            for _r, _d, files in os.walk(music_root):
+                songs += sum(1 for f in files if _has_ext(f, AUDIO_EXTENSIONS))
+        except OSError:
+            pass
+
+    return {
+        "movies": movies,
+        "shows": shows,
+        "episodes": episodes,
+        "artists": artists,
+        "albums": albums,
+        "songs": songs,
+        "paths": {
+            "movies": str(movies_root),
+            "tv": str(tv_root),
+            "music": str(music_root),
+        },
+        "scanned_at": int(time.time()),
+    }
+
+
+def _library_stats(refresh: bool = False) -> dict:
+    now = time.time()
+    if not refresh and _LIBRARY_CACHE["data"] is not None and now - _LIBRARY_CACHE["ts"] < _LIBRARY_TTL:
+        return _LIBRARY_CACHE["data"]
+    data = _scan_library()
+    _LIBRARY_CACHE.update(ts=now, data=data)
+    return data
 
 
 def _setting(name, env_name=None, default=None):
@@ -74,6 +182,39 @@ def _list_backups() -> list[dict]:
         elif entry.is_file():
             out.append({"slug": entry.stem, "path": str(entry), **_dir_stats(entry.parent)})
     return out
+
+
+def _list_backup_files() -> list[dict]:
+    """Flat list of every saved backup file under BACKUP_ROOT."""
+    if not BACKUP_ROOT.exists():
+        return []
+    rows = []
+    for root, dirs, names in os.walk(BACKUP_ROOT):
+        rel_root = Path(root).relative_to(BACKUP_ROOT)
+        if len(rel_root.parts) >= 1:
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+        if len(rel_root.parts) > 1:
+            dirs[:] = []
+        for n in names:
+            if n.startswith("."):
+                continue
+            p = Path(root) / n
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            rel = p.relative_to(BACKUP_ROOT)
+            slug = rel.parts[0] if len(rel.parts) > 1 else p.stem
+            rows.append({
+                "slug": slug,
+                "name": n,
+                "path": str(p),
+                "bytes": st.st_size,
+                "size": st.st_size,
+                "modified": int(st.st_mtime),
+            })
+    rows.sort(key=lambda r: r["modified"], reverse=True)
+    return rows
 
 
 async def _autogrow_once():
@@ -208,6 +349,7 @@ class InstancePatch(BaseModel):
     memory_mb: int | None = None
     disk_gb: float | None = None
     restore_from_backup: bool | None = None
+    config: dict | None = None
 
 
 @app.patch("/api/instances/{slug}")
@@ -215,9 +357,33 @@ async def patch_instance(slug: str, body: InstancePatch):
     inst = db.get_instance(slug)
     if not inst:
         raise HTTPException(404, "instance not found")
-    for k, v in body.model_dump(exclude_none=True).items():
+    old_disk = float(inst.get("disk_gb") or 0)
+    changes = body.model_dump(exclude_none=True)
+    if "config" in changes:
+        cfg = dict(inst.get("config") or {})
+        cfg.update(changes.pop("config"))
+        inst["config"] = cfg
+    for k, v in changes.items():
         inst[k] = v
     db.save_instance(inst)
+
+    # Apply resource changes to the running LXC through the Proxmox API when configured.
+    client = _client()
+    if client and inst.get("vmid") and inst.get("pve_node"):
+        pve_data = {}
+        if "cores" in changes:
+            pve_data["cores"] = str(int(inst["cores"]))
+        if "memory_mb" in changes:
+            pve_data["memory"] = str(int(inst["memory_mb"]))
+        try:
+            if pve_data:
+                await client.lxc_update_config(inst["pve_node"], inst["vmid"], pve_data)
+            if "disk_gb" in changes and float(inst["disk_gb"]) > old_disk:
+                delta = round(float(inst["disk_gb"]) - old_disk, 2)
+                await client.lxc_resize(inst["pve_node"], inst["vmid"], disk="rootfs", size=f"+{delta}G")
+        except Exception as e:  # noqa: BLE001
+            db.add_event("warn", f"settings apply failed for {slug}: {e}")
+    db.add_event("info", f"instance {slug} settings updated")
     return {"ok": True, "instance": inst}
 
 
@@ -272,6 +438,72 @@ async def reboot_instance(slug: str):
     return await _power(slug, "reboot")
 
 
+@app.post("/api/instances/{slug}/backup")
+async def backup_instance(slug: str):
+    """Trigger a service backup via the app API and store the archive in the backup root."""
+    inst = db.get_instance(slug)
+    if not inst:
+        raise HTTPException(404, "instance not found")
+    svc = catalog.SERVICES.get(inst.get("app")) or {}
+    arr_kind = svc.get("arr_kind")
+    api_versions = {"sonarr": "v3", "radarr": "v3", "lidarr": "v1", "prowlarr": "v1"}
+    if arr_kind not in api_versions:
+        raise HTTPException(400, f"backup is not supported for {inst.get('app')} (supported: sonarr, radarr, lidarr, prowlarr)")
+    cfg = inst.get("config") or {}
+    api_key = (cfg.get("api_key") or "").strip()
+    if not api_key:
+        raise HTTPException(400, "set the service API key in the instance Edit settings first")
+    ver = api_versions[arr_kind]
+    port = svc.get("web_port")
+    base = f"http://{inst['hostname']}:{port}"
+    headers = {"X-Api-Key": api_key}
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.get(f"{base}/api/{ver}/system/backup", headers=headers)
+            r.raise_for_status()
+            before = r.json() or []
+            before_ids = {b.get("id") for b in before}
+            r = await client.post(f"{base}/api/{ver}/command", headers=headers, json={"name": "Backup"})
+            r.raise_for_status()
+            fresh = []
+            for _ in range(40):
+                await asyncio.sleep(0.5)
+                r = await client.get(f"{base}/api/{ver}/system/backup", headers=headers)
+                r.raise_for_status()
+                items = r.json() or []
+                fresh = [b for b in items if b.get("id") not in before_ids]
+                if fresh:
+                    break
+            if not fresh:
+                raise HTTPException(504, "backup command did not produce a new backup in time")
+            backup = max(fresh, key=lambda b: b.get("time") or "")
+            dl_path = backup.get("path") or ""
+            if not dl_path.startswith("/"):
+                dl_path = "/" + dl_path
+            dl = await client.get(f"{base}{dl_path}", headers=headers)
+            dl.raise_for_status()
+            filename = os.path.basename(backup.get("name") or dl_path.split("/")[-1])
+            dest_dir = BACKUP_ROOT / slug
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / filename
+            dest.write_bytes(dl.content)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        db.add_event("warn", f"backup failed for {slug}: {e}")
+        raise HTTPException(502, f"backup failed: {e}") from e
+    result = {
+        "slug": slug,
+        "name": filename,
+        "path": str(dest),
+        "bytes": len(dl.content),
+        "time": backup.get("time"),
+        "type": backup.get("type"),
+    }
+    db.add_event("info", f"backup created for {slug}: {filename} ({len(dl.content)} bytes)")
+    return {"ok": True, "backup": result}
+
+
 @app.get("/api/instances/{slug}/status")
 async def instance_status(slug: str):
     inst = db.get_instance(slug)
@@ -287,9 +519,14 @@ async def instance_status(slug: str):
         return {"configured": True, "error": str(e)}
 
 
+@app.get("/api/library")
+async def library_stats(refresh: bool = False):
+    return await asyncio.to_thread(_library_stats, refresh)
+
+
 @app.get("/api/backups")
 async def list_backups():
-    return {"backup_root": str(BACKUP_ROOT), "backups": _list_backups()}
+    return {"backup_root": str(BACKUP_ROOT), "backups": _list_backups(), "files": _list_backup_files()}
 
 
 @app.get("/api/backups/{slug}")

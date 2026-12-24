@@ -5,7 +5,7 @@ async function api(url, opts={}) {
   return r.json();
 }
 function mb(bytes) { if (!bytes) return '0 B'; const u=['B','KB','MB','GB','TB']; let i=0; let v=bytes; while (v>=1024 && i<u.length-1) { v/=1024; i++; } return v.toFixed(i?1:0)+' '+u[i]; }
-let state = { services:{}, mounts:{}, instances:[], backups:[], settings:{}, nodes:[] };
+let state = { services:{}, mounts:{}, instances:[], backups:[], backupFiles:[], settings:{}, nodes:[], library:{} };
 
 function fillNodeSelect(selected) {
   const sel = $('#deploy-form').pve_node;
@@ -40,11 +40,12 @@ async function refresh() {
   hp.textContent = health.ok ? 'online' : 'offline';
   hp.className = 'pill ' + (health.ok ? 'ok' : 'err');
 
-  const [cat, inst, bk, st, pn] = await Promise.all([
+  const [cat, inst, bk, st, pn, lib] = await Promise.all([
     api('/api/catalog'), api('/api/instances'), api('/api/backups'), api('/api/settings'),
-    api('/api/pve/nodes').catch(() => ({ nodes: [] }))
+    api('/api/pve/nodes').catch(() => ({ nodes: [] })),
+    api('/api/library').catch(() => ({}))
   ]);
-  state = { services: cat.services, mounts: cat.mounts, instances: inst.instances, backups: bk.backups, settings: st, nodes: pn.nodes || [] };
+  state = { services: cat.services, mounts: cat.mounts, instances: inst.instances, backups: bk.backups, backupFiles: bk.files || [], settings: st, nodes: pn.nodes || [], library: lib || {} };
 
   const running = state.instances.filter(i => i.status === 'running').length;
   const backupCount = state.backups.length;
@@ -54,6 +55,14 @@ async function refresh() {
     <div class="card"><div class="label">Running</div><div class="value">${running}</div></div>
     <div class="card"><div class="label">Backup sets</div><div class="value">${backupCount}</div></div>
     <div class="card"><div class="label">Backup store</div><div class="value" style="font-size:13px;color:#8fa3ba">${health.backup_root}</div></div>`;
+
+  $('#library-stats').innerHTML = `
+    <div class="card"><div class="label">Movies</div><div class="value">${state.library.movies ?? 0}</div></div>
+    <div class="card"><div class="label">TV shows</div><div class="value">${state.library.shows ?? 0}</div></div>
+    <div class="card"><div class="label">Episodes</div><div class="value">${state.library.episodes ?? 0}</div></div>
+    <div class="card"><div class="label">Music artists</div><div class="value">${state.library.artists ?? 0}</div></div>
+    <div class="card"><div class="label">Albums</div><div class="value">${state.library.albums ?? 0}</div></div>
+    <div class="card"><div class="label">Songs</div><div class="value">${state.library.songs ?? 0}</div></div>`;
 
   $('#service-grid').innerHTML = Object.entries(state.services).map(([id, s]) => `
     <div class="svc">
@@ -79,6 +88,8 @@ async function refresh() {
         ${i.autogrow_enabled ? '<span class="tag">autogrow</span>' : ''}
       </div>
       <div class="svc-actions">
+        <button onclick="openEdit('${i.slug}')">Settings</button>
+        ${i.status === 'running' ? `<button onclick="backup('${i.slug}')">Backup</button>` : ''}
         <button onclick="power('${i.slug}','start')">Start</button>
         <button onclick="power('${i.slug}','stop')">Stop</button>
         <button onclick="power('${i.slug}','reboot')">Reboot</button>
@@ -87,9 +98,10 @@ async function refresh() {
     </div>`;
   }).join('') : '<div class="empty">No instances yet — deploy a service above.</div>';
 
-  $('#backup-list').innerHTML = state.backups.length ? state.backups.map(b => `
-    <div class="list-row"><span><strong>${b.slug}</strong><br><span class="sub">${b.path}</span></span>
-    <span class="sub">${b.files} files · ${mb(b.bytes)}</span></div>`).join('')
+  const bf = state.backupFiles || [];
+  $('#backup-list').innerHTML = bf.length ? bf.map(b => `
+    <div class="list-row"><span><strong>${b.slug}</strong> · ${b.name}<br><span class="sub">${b.path}</span></span>
+    <span class="sub">${mb(b.bytes)} · ${new Date(b.modified * 1000).toLocaleString()}</span></div>`).join('')
     : '<div class="empty">No backups in the backup store yet.</div>';
 
   const f = $('#settings-form');
@@ -146,6 +158,52 @@ $('#deploy-form').addEventListener('submit', async e => {
     $('#deploy-modal').classList.add('hidden'); refresh();
   } catch (err) { alert('Deploy save failed: ' + err.message); }
 });
+window.openEdit = function(slug) {
+  const inst = state.instances.find(i => i.slug === slug);
+  if (!inst) return;
+  const f = $('#edit-form');
+  f.reset();
+  f.slug.value = inst.slug;
+  f.cores.value = inst.cores;
+  f.memory_mb.value = inst.memory_mb;
+  f.disk_gb.value = inst.disk_gb;
+  f.autogrow_enabled.checked = !!inst.autogrow_enabled;
+  f.autogrow_threshold.value = inst.autogrow_threshold || 90;
+  f.autogrow_increment_gb.value = inst.autogrow_increment_gb || 0.5;
+  const keySet = !!(inst.config && inst.config.api_key);
+  f.api_key.value = '';
+  f.api_key.placeholder = keySet ? 'configured (leave blank to keep)' : 'not set — required for manual backups';
+  $('#edit-title').textContent = 'Settings · ' + inst.slug;
+  $('#edit-note').textContent = '';
+  $('#edit-modal').classList.remove('hidden');
+};
+$('#edit-close').onclick = () => $('#edit-modal').classList.add('hidden');
+$('#edit-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target;
+  const body = {
+    cores: Number(f.cores.value), memory_mb: Number(f.memory_mb.value), disk_gb: Number(f.disk_gb.value),
+    autogrow_enabled: f.autogrow_enabled.checked,
+    autogrow_threshold: Number(f.autogrow_threshold.value),
+    autogrow_increment_gb: Number(f.autogrow_increment_gb.value),
+  };
+  const key = f.api_key.value.trim();
+  if (key) body.config = { api_key: key };
+  try {
+    await api('/api/instances/' + encodeURIComponent(f.slug.value), {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+    });
+    $('#edit-modal').classList.add('hidden');
+    refresh();
+  } catch (err) { alert('Save failed: ' + err.message); }
+});
+window.backup = async (slug) => {
+  try {
+    const r = await api('/api/instances/' + encodeURIComponent(slug) + '/backup', { method: 'POST' });
+    alert('Backup created: ' + (r.backup ? r.backup.name : 'ok'));
+    refresh();
+  } catch (e) { alert('Backup failed: ' + e.message); }
+};
 window.power = async (slug, action) => {
   try { await api(`/api/instances/${slug}/${action}`, { method:'POST' }); refresh(); }
   catch (e) { alert(action + ' failed: ' + e.message); }
