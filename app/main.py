@@ -48,7 +48,7 @@ def _host_scratch_root() -> str:
 
 
 def _host_backup_root() -> str:
-    return _setting("host_backup_root", "CONTROLARR_HOST_BACKUP_ROOT", "/mnt/storage/dev-backups")
+    return _setting("host_backup_root", "CONTROLARR_HOST_BACKUP_ROOT", "/mnt/storage/controlarr-backups")
 
 
 async def _deploy_instance(slug: str):
@@ -690,10 +690,43 @@ async def patch_instance(slug: str, body: InstancePatch):
 
 @app.delete("/api/instances/{slug}")
 async def remove_instance(slug: str):
+    inst = db.get_instance(slug)
+    if not inst:
+        raise HTTPException(404, "instance not found")
+    vmid = inst.get("vmid")
+    node = inst.get("pve_node") or (_local_node() if vmid else None)
+    lxc_deleted = False
+    if vmid and node:
+        client = _client()
+        if not client:
+            _log("error", f"remove {slug}: Proxmox API not configured; refusing to remove dashboard entry while LXC {vmid} exists")
+            raise HTTPException(503, "Proxmox API not configured; cannot delete LXC " + str(vmid))
+        try:
+            exists = True
+            try:
+                await client.lxc_status(node, vmid)
+            except httpx.HTTPStatusError as e:
+                body = (e.response.text or "").lower()
+                if e.response.status_code == 404 or "does not exist" in body or "no such" in body:
+                    exists = False
+                else:
+                    raise
+            if exists:
+                upid = await client.lxc_delete(node, vmid, purge=True, force=True)
+                if isinstance(upid, str) and upid.startswith("UPID"):
+                    await client.wait_task(node, upid, timeout=180)
+                lxc_deleted = True
+                _log("info", f"remove {slug}: LXC {vmid} deleted from {node}")
+            else:
+                _log("warn", f"remove {slug}: LXC {vmid} no longer exists on {node}")
+        except Exception as e:  # noqa: BLE001
+            _log("error", f"remove {slug}: failed to delete LXC {vmid} on {node}: {e}")
+            raise HTTPException(502, f"failed to delete LXC {vmid}: {e}") from e
     if not db.delete_instance(slug):
         raise HTTPException(404, "instance not found")
-    _log("info", f"instance {slug} removed from controlarr (LXC not deleted)")
-    return {"ok": True}
+    suffix = " (LXC deleted)" if lxc_deleted else " (no LXC linked)"
+    _log("info", f"instance {slug} removed from controlarr{suffix}")
+    return {"ok": True, "lxc_deleted": lxc_deleted}
 
 
 async def _power(slug: str, action: str):

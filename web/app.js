@@ -236,8 +236,12 @@ window.power = async (slug, action) => {
   catch (e) { alert(action + ' failed: ' + e.message); }
 };
 window.removeInst = async (slug) => {
-  if (!confirm('Remove instance ' + slug + ' from controlarr? (the LXC is not deleted)')) return;
-  try { await api(`/api/instances/${slug}`, { method:'DELETE' }); refresh(); } catch (e) { alert(e.message); }
+  if (!confirm('Remove instance ' + slug + ' and delete its LXC from Proxmox? This cannot be undone.')) return;
+  try {
+    const r = await api(`/api/instances/${slug}`, { method:'DELETE' });
+    alert(r.lxc_deleted ? 'Instance removed and LXC deleted.' : 'Instance removed (no LXC was linked).');
+    refresh();
+  } catch (e) { alert('Remove failed: ' + e.message); }
 };
 $('#settings-form').addEventListener('submit', async e => {
   e.preventDefault();

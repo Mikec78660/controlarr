@@ -61,7 +61,13 @@ instead of an IP.
 - Tdarr is split into `tdarr` (server) and `tdarr-node` (GPU worker) catalog
   entries so nodes can live on GPU hosts independently of the server.
 - Catalog includes `bitmagnet` and `bitmagnet-db` as separate services.
-- Every LXC gets mp0-mp4, including `/Backups` (mp4).
+- Every LXC gets mp0-mp4, including `/Backups` (mp4). Backups live on the
+  controlarr LXC rootfs (`/var/lib/controlarr/backups`) and are exported over
+  NFSv3 (unfs3 on port 2049). The Proxmox host mounts the export at
+  `/mnt/storage/controlarr-backups` and binds it into LXCs as mp4; the installer
+  sets up that mount and persists it in `/etc/fstab`.
+- Removing an instance from the dashboard also deletes its Proxmox LXC via the
+  API (force stop + purge), unless the LXC is already gone.
 - GitHub Actions (`.github/workflows/docker.yml`) builds the OCI archive and attaches
   `controlarr_latest.tar` to the rolling GitHub release.
 - Deploy modal asks the Proxmox API for cluster nodes (`/api/pve/nodes`) and shows a

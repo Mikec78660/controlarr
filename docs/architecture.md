@@ -41,9 +41,12 @@ CT hostname, so all integration URLs use hostnames: `http://sonarr.lan:8989`,
   the kernel refuses mount(2) for the nfs fstype inside a user namespace
   (EPERM). Host-managed NFS mount + Proxmox mp bind is the portable, working
   method; keep the mount definition per node (installer ensures it).
-- Backups: each app's config backup directory is pointed at `/Backups` (mp4).
-  controlarr serves this directory over NFS (or host bind on a single node during
-  dev) and triggers backups through each app's API.
+- Backups: stored on the controlarr LXC rootfs at `/var/lib/controlarr/backups`
+  (`CONTROLARR_BACKUP_ROOT`). controlarr serves that folder over NFSv3 (unfs3,
+  because unprivileged LXCs cannot use Ganesha's `open_by_handle_at`) on
+  port 2049. The Proxmox host mounts the export (e.g.
+  `/mnt/storage/controlarr-backups`) and binds it into service LXCs as mp4
+  `/Backups`; controlarr triggers backups through each app's API.
 
 ## Multiple instances
 

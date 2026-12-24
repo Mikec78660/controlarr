@@ -93,6 +93,11 @@ class ProxmoxClient:
     async def lxc_create(self, node, data):
         return await self._request("POST", f"/nodes/{node}/lxc", data=data, timeout=120)
 
+    async def lxc_delete(self, node, vmid, purge=True, force=True):
+        """Delete an LXC container (force-stops and purges its config/disks)."""
+        query = f"purge={1 if purge else 0}&force={1 if force else 0}"
+        return await self._request("DELETE", f"/nodes/{node}/lxc/{vmid}?{query}", timeout=120)
+
     async def task_status(self, node, upid):
         from urllib.parse import quote
 
