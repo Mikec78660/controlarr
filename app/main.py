@@ -3,6 +3,7 @@ import base64
 import hashlib
 import os
 import secrets
+import shlex
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -413,6 +414,13 @@ async def _deploy_instance(slug: str):
         }
         try:
             cur = await client.lxc_config(node, vmid)
+            # Some OCI images (e.g. postgres) declare a bare Entrypoint such as
+            # "docker-entrypoint.sh". PVE copies that string verbatim; LXC then
+            # fails to exec it because it is not an absolute path. Wrap it so
+            # the container's PATH resolves the binary.
+            raw_entrypoint = str(cur.get("entrypoint") or "").strip()
+            if raw_entrypoint and not raw_entrypoint.startswith("/"):
+                cfg_data["entrypoint"] = "/bin/sh -c " + shlex.quote("exec " + raw_entrypoint)
             env_pairs: dict[str, str] = {}
             for part in str(cur.get("env") or "").split("\0"):
                 if "=" in part:

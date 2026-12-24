@@ -21,7 +21,7 @@ case "$APP" in
   tdarr)       DEFAULT_SLUG=tdarr;       IMAGE="ghcr.io/haveagitgat/tdarr:latest";       DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; WEB_PORT=8265; ENV_DEFAULTS="TZ=Europe/Warsaw serverPort=8266 webUIPort=8265" ;;
   tdarr-node)  DEFAULT_SLUG=tdarr-node;  IMAGE="ghcr.io/haveagitgat/tdarr_node:latest";  DEF_CORES=1; DEF_MEM=2048; DEF_DISK=2; ENV_DEFAULTS="TZ=Europe/Warsaw serverURL=http://tdarr.lan:8266 nodeName=tdarr-node" ;;
   bitmagnet)   DEFAULT_SLUG=bitmagnet;   IMAGE="ghcr.io/mikec78660/bitmagnet:latest";   DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; WEB_PORT=3333; ENV_DEFAULTS="TZ=Europe/Warsaw"; DEF_TAR_URL="https://github.com/Mikec78660/bitmagnet/releases/download/rolling/bitmagnet_latest.tar" ;;
-  bitmagnet-db) DEFAULT_SLUG=bitmagnet-db; IMAGE="postgres:16"; DEF_CORES=1; DEF_MEM=512; DEF_DISK=4; ENV_DEFAULTS="POSTGRES_DB=bitmagnet POSTGRES_USER=postgres" ;;
+  bitmagnet-db) DEFAULT_SLUG=bitmagnet-db; IMAGE="postgres:16"; DEF_CORES=1; DEF_MEM=512; DEF_DISK=4; ENV_DEFAULTS="POSTGRES_DB=bitmagnet POSTGRES_USER=postgres POSTGRES_PASSWORD=postgres" ;;
   *) echo "unknown app: $APP" >&2; exit 2 ;;
 esac
 

@@ -132,7 +132,7 @@ _SERVICES = {
         "web_port": None,
         "config_path": "/var/lib/postgresql/data",
         "arr_kind": None,
-        "env": {"POSTGRES_DB": "bitmagnet", "POSTGRES_USER": "postgres"},
+        "env": {"POSTGRES_DB": "bitmagnet", "POSTGRES_USER": "postgres", "POSTGRES_PASSWORD": "postgres"},
         "cores": 1, "memory_mb": 512, "disk_gb": 4,
     },
 }
