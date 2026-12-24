@@ -97,6 +97,7 @@ _SERVICES = {
         "name": "bitmagnet",
         "description": "DHT indexer (web app)",
         "oci_image": "ghcr.io/mikec78660/bitmagnet:latest",
+        "oci_tar_url": "https://github.com/Mikec78660/bitmagnet/releases/download/rolling/bitmagnet_latest.tar",
         "repo": "https://github.com/Mikec78660/bitmagnet",
         "web_port": 3333,
         "config_path": "/root/.config/bitmagnet",

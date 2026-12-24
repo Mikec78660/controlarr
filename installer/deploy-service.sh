@@ -11,6 +11,7 @@ set -euo pipefail
 
 APP="${1:?usage: deploy-service.sh <app> [slug] [ct-id]}"
 DEFAULT_SLUG="$APP"
+DEF_TAR_URL=""
 case "$APP" in
   sonarr)      DEFAULT_SLUG=sonarr;      IMAGE="lscr.io/linuxserver/sonarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
   radarr)      DEFAULT_SLUG=radarr;      IMAGE="lscr.io/linuxserver/radarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
@@ -19,7 +20,7 @@ case "$APP" in
   qbittorrent) DEFAULT_SLUG=qbittorrent; IMAGE="lscr.io/linuxserver/qbittorrent:latest"; DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw WEBUI_PORT=8080" ;;
   tdarr)       DEFAULT_SLUG=tdarr;       IMAGE="ghcr.io/haveagitgat/tdarr:latest";       DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; ENV_DEFAULTS="TZ=Europe/Warsaw serverPort=8266 webUIPort=8265" ;;
   tdarr-node)  DEFAULT_SLUG=tdarr-node;  IMAGE="ghcr.io/haveagitgat/tdarr_node:latest";  DEF_CORES=1; DEF_MEM=2048; DEF_DISK=2; ENV_DEFAULTS="TZ=Europe/Warsaw serverURL=http://tdarr.lan:8266 nodeName=tdarr-node" ;;
-  bitmagnet)   DEFAULT_SLUG=bitmagnet;   IMAGE="ghcr.io/mikec78660/bitmagnet:latest";   DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; ENV_DEFAULTS="TZ=Europe/Warsaw" ;;
+  bitmagnet)   DEFAULT_SLUG=bitmagnet;   IMAGE="ghcr.io/mikec78660/bitmagnet:latest";   DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; ENV_DEFAULTS="TZ=Europe/Warsaw"; DEF_TAR_URL="https://github.com/Mikec78660/bitmagnet/releases/download/rolling/bitmagnet_latest.tar" ;;
   bitmagnet-db) DEFAULT_SLUG=bitmagnet-db; IMAGE="postgres:16"; DEF_CORES=1; DEF_MEM=512; DEF_DISK=4; ENV_DEFAULTS="POSTGRES_DB=bitmagnet POSTGRES_USER=postgres" ;;
   *) echo "unknown app: $APP" >&2; exit 2 ;;
 esac
@@ -47,11 +48,18 @@ if [ -z "$CT_ID" ]; then
   CT_ID="$(pvesh get /cluster/nextid)"
 fi
 TAR="$TEMPLATE_DIR/${SLUG}_oci.tar"
+OCI_TAR_URL="${OCI_TAR_URL:-$DEF_TAR_URL}"
 
 echo "== Deploying $APP as $SLUG (CT $CT_ID) from OCI image $IMAGE"
 if [ ! -f "$TAR" ] || [ "$FORCE_PULL" = "1" ]; then
-  echo "Pulling OCI archive -> $TAR"
-  skopeo copy "docker://$IMAGE" "oci-archive:$TAR"
+  if [ -n "$OCI_TAR_URL" ] && curl -4 -fsSL -o "$TAR.tmp" "$OCI_TAR_URL"; then
+    mv "$TAR.tmp" "$TAR"
+    echo "Downloaded OCI archive from $OCI_TAR_URL"
+  else
+    rm -f "$TAR.tmp"
+    echo "Pulling OCI archive -> $TAR"
+    skopeo copy "docker://$IMAGE" "oci-archive:$TAR"
+  fi
 fi
 
 pct create "$CT_ID" "local:vztmpl/$(basename "$TAR")" \
