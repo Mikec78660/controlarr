@@ -1,5 +1,8 @@
 import asyncio
+import base64
+import hashlib
 import os
+import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -61,6 +64,183 @@ def _webui_url(inst: dict) -> str | None:
     return f"http://{host}:{port}"
 
 
+_QBT_WEBUI_INIT = r'''import os
+import pathlib
+import sys
+
+conf = pathlib.Path("/config/qBittorrent/qBittorrent.conf")
+user = os.environ.get("CONTROLARR_WEBUI_USER", "").strip()
+hash_value = os.environ.get("CONTROLARR_WEBUI_HASH", "").strip()
+if not user or not hash_value:
+    sys.exit(0)
+marker = pathlib.Path("/config/.controlarr-webui")
+sig = user + ":" + hash_value
+conf.parent.mkdir(parents=True, exist_ok=True)
+if conf.exists():
+    try:
+        if marker.read_text().strip() == sig:
+            sys.exit(0)
+    except OSError:
+        pass
+else:
+    conf.write_text(
+        "[LegalNotice]\nAccepted=true\n\n"
+        "[Meta]\nMigrationVersion=12\n\n"
+        "[BitTorrent]\n"
+        "Session\\DefaultSavePath=/downloads/\n"
+        "Session\\TempPath=/downloads/incomplete/\n\n"
+        "[WebUI]\n"
+        "Address=*\n"
+        "ServerDomains=*\n"
+    )
+text = conf.read_text()
+lines = text.splitlines()
+out = []
+section = ""
+for line in lines:
+    s = line.strip()
+    if s.startswith("[") and s.endswith("]"):
+        section = s[1:-1].strip()
+    if section == "WebUI" and (s.startswith("Username=") or s.startswith("Password_PBKDF2=")):
+        continue
+    if section == "Preferences" and s.startswith("WebUI\\Username="):
+        out.append("WebUI\\Username=" + user)
+        continue
+    if section == "Preferences" and s.startswith("WebUI\\Password_PBKDF2="):
+        out.append('WebUI\\Password_PBKDF2="@ByteArray(' + hash_value + ')"')
+        continue
+    out.append(line)
+text = "\n".join(out).rstrip() + "\n"
+if "[WebUI]" not in text:
+    text += "\n[WebUI]\n"
+lines = text.splitlines()
+out = []
+in_webui = False
+added = False
+for line in lines:
+    s = line.strip()
+    if s.startswith("[") and s.endswith("]"):
+        if in_webui and not added:
+            out.append("Username=" + user)
+            out.append('Password_PBKDF2="@ByteArray(' + hash_value + ')"')
+            added = True
+        in_webui = s == "[WebUI]"
+    out.append(line)
+if in_webui and not added:
+    out.append("Username=" + user)
+    out.append('Password_PBKDF2="@ByteArray(' + hash_value + ')"')
+    added = True
+conf.write_text("\n".join(out) + "\n")
+try:
+    conf.chmod(0o600)
+except OSError:
+    pass
+marker.write_text(sig + "\n")
+try:
+    marker.chmod(0o600)
+except OSError:
+    pass
+'''
+
+
+def _pbkdf2_hash(password: str) -> str:
+    """qBittorrent-compatible PBKDF2-SHA512 hash, stored as base64(salt):base64(key)."""
+    salt = secrets.token_bytes(16)
+    key = hashlib.pbkdf2_hmac("sha512", password.encode("utf-8"), salt, 100000, 64)
+    return f"{base64.b64encode(salt).decode()}:{base64.b64encode(key).decode()}"
+
+
+def _qbt_entrypoint() -> str:
+    blob = base64.b64encode(_QBT_WEBUI_INIT.encode()).decode()
+    return f"/bin/sh -c 'echo {blob} | base64 -d | python3 -; exec /init'"
+
+
+def _default_webui_username() -> str:
+    return (_setting("webui_default_username", "CONTROLARR_WEBUI_USERNAME", "admin") or "admin").strip() or "admin"
+
+
+def _webui_credentials(inst: dict) -> tuple[str, str, str]:
+    """Return (username, pbkdf2_hash, source); hash is empty when not configured."""
+    cfg = inst.get("config") or {}
+    username = (cfg.get("webui_username") or "").strip() or _default_webui_username()
+    instance_hash = (cfg.get("webui_password_hash") or "").strip()
+    if instance_hash:
+        return username, instance_hash, "instance"
+    default_hash = (_setting("webui_default_password_hash", "CONTROLARR_WEBUI_PASSWORD_HASH", "") or "").strip()
+    if default_hash:
+        return username, default_hash, "default"
+    return username, "", ""
+
+
+def _qbt_config_env(inst: dict) -> tuple[dict[str, str], str | None]:
+    username, hash_value, _source = _webui_credentials(inst)
+    if not hash_value:
+        return {}, None
+    return (
+        {"CONTROLARR_WEBUI_USER": username, "CONTROLARR_WEBUI_HASH": hash_value},
+        _qbt_entrypoint(),
+    )
+
+
+def _public_instance(inst: dict) -> dict:
+    """Instance payload safe for the dashboard: never return credential hashes."""
+    out = dict(inst)
+    cfg = dict(out.get("config") or {})
+    pwd_hash = cfg.pop("webui_password_hash", None)
+    cfg.pop("webui_password", None)
+    out["config"] = cfg
+    out["webui_password_set"] = bool(pwd_hash)
+    out["webui_username"] = cfg.get("webui_username") or _default_webui_username()
+    return out
+
+
+def _consume_webui_secrets(incoming: dict | None, existing: dict | None = None) -> dict:
+    """Store WebUI passwords as PBKDF2 hashes and drop the plaintext field."""
+    cfg = dict(existing or {})
+    data = dict(incoming or {})
+    if "webui_username" in data:
+        username = str(data.pop("webui_username") or "").strip()
+        if username:
+            cfg["webui_username"] = username
+        else:
+            cfg.pop("webui_username", None)
+    password = data.pop("webui_password", None)
+    if password:
+        cfg["webui_password_hash"] = _pbkdf2_hash(str(password))
+    cfg.update(data)
+    return cfg
+
+
+async def _apply_qbt_webui_credentials(client: ProxmoxClient, node: str, vmid: int, inst: dict, base_env: dict | None = None) -> bool:
+    """Write qBittorrent WebUI credentials into CT env/entrypoint for the next boot."""
+    additions, entrypoint = _qbt_config_env(inst)
+    if not entrypoint:
+        return False
+    username = additions.get("CONTROLARR_WEBUI_USER", "")
+    try:
+        cur = await client.lxc_config(node, vmid)
+        env_pairs: dict[str, str] = {}
+        for part in str(cur.get("env") or "").split("\0"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                env_pairs[k] = v
+        for k, v in (base_env or {}).items():
+            env_pairs[str(k)] = str(v)
+        env_pairs.update(additions)
+        update = {
+            "env": "\0".join(f"{k}={v}" for k, v in env_pairs.items()),
+            "entrypoint": entrypoint,
+        }
+        upid = await client.lxc_update_config(node, vmid, update)
+        if isinstance(upid, str) and upid.startswith("UPID"):
+            await client.wait_task(node, upid, timeout=180)
+        _log("info", f"{inst.get('slug', vmid)}: qBittorrent WebUI credentials staged for user {username}")
+        return True
+    except Exception as e:  # noqa: BLE001
+        _log("error", f"{inst.get('slug', vmid)}: failed to stage qBittorrent WebUI credentials: {e}")
+        return False
+
+
 async def _deploy_instance(slug: str):
     """Provision an LXC from the service OCI image through the Proxmox API."""
     try:
@@ -74,6 +254,11 @@ async def _deploy_instance(slug: str):
             raise RuntimeError("Proxmox API not configured (set pve_url and API token in Settings)")
         if not node:
             raise RuntimeError("no Proxmox node selected")
+        if svc.get("webui_auth") == "qbittorrent" and not _qbt_config_env(inst)[1]:
+            raise RuntimeError(
+                "qBittorrent requires a WebUI password: enter one on the instance/deploy form "
+                "or set a default WebUI password in Settings"
+            )
         if inst.get("status") != "deploying":
             inst["status"] = "deploying"
             db.save_instance(inst)
@@ -195,12 +380,23 @@ async def _deploy_instance(slug: str):
                     env_pairs[k] = v
             for k, v in (svc.get("env") or {}).items():
                 env_pairs[str(k)] = str(v)
+            if svc.get("webui_auth") == "qbittorrent":
+                qbt_env, qbt_entrypoint = _qbt_config_env(inst)
+                if qbt_entrypoint:
+                    env_pairs.update(qbt_env)
+                    cfg_data["entrypoint"] = qbt_entrypoint
             if env_pairs:
                 cfg_data["env"] = "\0".join(f"{k}={v}" for k, v in env_pairs.items())
         except Exception as e:  # noqa: BLE001
             _log("warn", f"deploy {slug}: could not read existing OCI env: {e}")
-            if svc.get("env"):
-                cfg_data["env"] = "\0".join(f"{k}={v}" for k, v in svc["env"].items())
+            fallback_env = {str(k): str(v) for k, v in (svc.get("env") or {}).items()}
+            if svc.get("webui_auth") == "qbittorrent":
+                qbt_env, qbt_entrypoint = _qbt_config_env(inst)
+                if qbt_entrypoint:
+                    fallback_env.update(qbt_env)
+                    cfg_data["entrypoint"] = qbt_entrypoint
+            if fallback_env:
+                cfg_data["env"] = "\0".join(f"{k}={v}" for k, v in fallback_env.items())
         web_url = _webui_url(inst)
         if web_url:
             cfg_data["description"] = f"{svc.get('name', inst.get('app'))}: {web_url}"
@@ -616,9 +812,11 @@ async def get_catalog():
 @app.get("/api/instances")
 async def get_instances():
     instances = await _sync_instance_statuses(db.list_instances())
+    public = []
     for inst in instances:
         inst["web_url"] = _webui_url(inst)
-    return {"instances": instances}
+        public.append(_public_instance(inst))
+    return {"instances": public}
 
 
 @app.post("/api/instances")
@@ -626,6 +824,7 @@ async def upsert_instance(body: InstanceIn):
     if body.app not in catalog.SERVICES:
         raise HTTPException(400, f"unknown app {body.app}")
     svc = catalog.SERVICES[body.app]
+    existing = db.get_instance(body.slug)
     payload: dict[str, Any] = body.model_dump()
     payload["hostname"] = body.hostname or f"{body.slug}.lan"
     payload["cores"] = body.cores if body.cores is not None else svc.get("cores", 1)
@@ -638,6 +837,10 @@ async def upsert_instance(body: InstanceIn):
     payload["autogrow_increment_gb"] = body.autogrow_increment_gb or 0.5
     payload["restore_from_backup"] = bool(body.restore_from_backup)
     payload["pve_node"] = body.pve_node or _local_node() or None
+    payload["config"] = _consume_webui_secrets(
+        body.config,
+        (existing or {}).get("config") if existing else None,
+    )
     want_deploy = body.deploy is True
     if want_deploy and not payload.get("vmid"):
         payload["status"] = "deploying"
@@ -646,8 +849,9 @@ async def upsert_instance(body: InstanceIn):
     if want_deploy:
         if _start_deploy(body.slug):
             _log("info", f"deploy {body.slug}: queued on node {payload.get('pve_node')}")
-        return {"ok": True, "instance": db.get_instance(body.slug), "deploying": True}
-    return {"ok": True, "instance": payload}
+        saved = db.get_instance(body.slug)
+        return {"ok": True, "instance": _public_instance(saved) if saved else None, "deploying": True}
+    return {"ok": True, "instance": _public_instance(db.get_instance(body.slug) or payload)}
 
 
 @app.post("/api/instances/{slug}/deploy")
@@ -665,7 +869,7 @@ async def deploy_instance(slug: str):
     db.save_instance(inst)
     _log("info", f"deploy {slug}: queued on node {inst.get('pve_node')}")
     _start_deploy(slug)
-    return {"ok": True, "deploying": True, "instance": db.get_instance(slug)}
+    return {"ok": True, "deploying": True, "instance": _public_instance(db.get_instance(slug) or {})}
 
 
 @app.get("/api/instances/{slug}")
@@ -674,7 +878,7 @@ async def get_instance(slug: str):
     if not inst:
         raise HTTPException(404, "instance not found")
     inst["web_url"] = _webui_url(inst)
-    return {"instance": inst}
+    return {"instance": _public_instance(inst)}
 
 
 class InstancePatch(BaseModel):
@@ -695,10 +899,10 @@ async def patch_instance(slug: str, body: InstancePatch):
         raise HTTPException(404, "instance not found")
     old_disk = float(inst.get("disk_gb") or 0)
     changes = body.model_dump(exclude_none=True)
+    incoming_cfg = dict(changes.get("config") or {})
+    webui_changed = any(k in incoming_cfg for k in ("webui_username", "webui_password"))
     if "config" in changes:
-        cfg = dict(inst.get("config") or {})
-        cfg.update(changes.pop("config"))
-        inst["config"] = cfg
+        inst["config"] = _consume_webui_secrets(changes.pop("config"), inst.get("config") or {})
     for k, v in changes.items():
         inst[k] = v
     db.save_instance(inst)
@@ -717,10 +921,14 @@ async def patch_instance(slug: str, body: InstancePatch):
             if "disk_gb" in changes and float(inst["disk_gb"]) > old_disk:
                 delta = round(float(inst["disk_gb"]) - old_disk, 2)
                 await client.lxc_resize(inst["pve_node"], inst["vmid"], disk="rootfs", size=f"+{delta}G")
+            svc = catalog.SERVICES.get(inst.get("app")) or {}
+            if webui_changed and svc.get("webui_auth") == "qbittorrent":
+                if await _apply_qbt_webui_credentials(client, inst["pve_node"], int(inst["vmid"]), inst):
+                    db.add_event("info", f"{slug}: WebUI credentials staged; reboot the instance to apply")
         except Exception as e:  # noqa: BLE001
             db.add_event("warn", f"settings apply failed for {slug}: {e}")
     db.add_event("info", f"instance {slug} settings updated")
-    return {"ok": True, "instance": inst}
+    return {"ok": True, "instance": _public_instance(inst)}
 
 
 @app.delete("/api/instances/{slug}")
@@ -932,6 +1140,8 @@ async def get_settings():
         "pve_token_id_set": bool(_setting("pve_token_id", "CONTROLARR_PVE_TOKEN_ID")),
         "pve_token_secret_set": bool(_setting("pve_token_secret", "CONTROLARR_PVE_TOKEN_SECRET")),
         "pve_root_password_set": bool(_setting("pve_root_password", "CONTROLARR_PVE_ROOT_PASSWORD")),
+        "webui_default_username": _default_webui_username(),
+        "webui_default_password_set": bool(_setting("webui_default_password_hash", "CONTROLARR_WEBUI_PASSWORD_HASH")),
     }
 
 
@@ -945,11 +1155,20 @@ class SettingsIn(BaseModel):
     pve_token_id: str | None = None
     pve_token_secret: str | None = None
     pve_root_password: str | None = None
+    webui_default_username: str | None = None
+    webui_default_password: str | None = None
 
 
 @app.put("/api/settings")
 async def put_settings(body: SettingsIn):
-    for k, v in body.model_dump(exclude_none=True).items():
+    data = body.model_dump(exclude_none=True)
+    webui_password = data.pop("webui_default_password", None)
+    if "webui_default_username" in data:
+        username = str(data.pop("webui_default_username") or "").strip()
+        db.set_setting("webui_default_username", username or "admin")
+    if webui_password:
+        db.set_setting("webui_default_password_hash", _pbkdf2_hash(str(webui_password)))
+    for k, v in data.items():
         db.set_setting(k, v)
     return await get_settings()
 

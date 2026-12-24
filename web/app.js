@@ -125,10 +125,11 @@ async function refresh() {
     : '<div class="empty">No backups in the backup store yet.</div>';
 
   const f = $('#settings-form');
-  for (const k of ['pve_url','pve_node','domain','host_media_root','host_scratch_root','host_backup_root']) if (document.activeElement?.name !== k) f[k].value = state.settings[k] || '';
+  for (const k of ['pve_url','pve_node','domain','host_media_root','host_scratch_root','host_backup_root','webui_default_username']) if (document.activeElement?.name !== k) f[k].value = state.settings[k] || '';
   if (document.activeElement?.name !== 'pve_token_id') f.pve_token_id.placeholder = state.settings.pve_token_id_set ? 'configured (leave blank to keep)' : 'root@pam!controlarr';
   if (document.activeElement?.name !== 'pve_token_secret') f.pve_token_secret.placeholder = state.settings.pve_token_secret_set ? 'configured (leave blank to keep)' : 'token secret';
   if (document.activeElement?.name !== 'pve_root_password') f.pve_root_password.placeholder = state.settings.pve_root_password_set ? 'configured (leave blank to keep)' : 'not set — needed for bind mounts/GPU';
+  if (document.activeElement?.name !== 'webui_default_password') f.webui_default_password.placeholder = state.settings.webui_default_password_set ? 'configured (leave blank to keep)' : 'not set — used for new qBittorrent instances';
 }
 
 window.openDeploy = function(appId) {
@@ -142,6 +143,17 @@ window.openDeploy = function(appId) {
   f.cores.value = s.cores; f.memory_mb.value = s.memory_mb; f.disk_gb.value = s.disk_gb;
   fillNodeSelect(state.settings.pve_node || (state.nodes.find(n => n.online !== false) || {}).node || '');
   f.autogrow_threshold.value = 90; f.autogrow_increment_gb.value = 0.5;
+  const webuiRow = $('#deploy-webui-fields');
+  if (s.webui_auth) {
+    webuiRow.classList.remove('hidden');
+    f.webui_username.value = state.settings.webui_default_username || 'admin';
+    f.webui_password.value = '';
+    f.webui_password.placeholder = state.settings.webui_default_password_set ? 'leave blank to use default from Settings' : 'set a password (required)';
+  } else {
+    webuiRow.classList.add('hidden');
+    f.webui_username.value = '';
+    f.webui_password.value = '';
+  }
   $('#deploy-title').textContent = 'Deploy ' + s.name;
   $('#restore-row').classList.add('hidden');
   f.restore_from_backup.checked = false;
@@ -167,6 +179,7 @@ $('#deploy-form').slug.addEventListener('input', e => {
 $('#deploy-form').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
+  const svc = state.services[f.app.value] || {};
   const body = {
     app: f.app.value, slug: f.slug.value, hostname: f.hostname.value || (f.slug.value + '.lan'),
     cores: Number(f.cores.value), memory_mb: Number(f.memory_mb.value), disk_gb: Number(f.disk_gb.value),
@@ -175,6 +188,18 @@ $('#deploy-form').addEventListener('submit', async e => {
     autogrow_threshold: Number(f.autogrow_threshold.value), autogrow_increment_gb: Number(f.autogrow_increment_gb.value),
     restore_from_backup: f.restore_from_backup.checked
   };
+  if (svc.webui_auth) {
+    const cfg = {};
+    const uname = f.webui_username.value.trim();
+    const pwd = f.webui_password.value;
+    if (uname) cfg.webui_username = uname;
+    if (pwd) cfg.webui_password = pwd;
+    if (svc.webui_auth === 'qbittorrent' && !pwd && !state.settings.webui_default_password_set) {
+      alert('Set a WebUI password for qBittorrent (or set a default WebUI password in Settings).');
+      return;
+    }
+    if (Object.keys(cfg).length) body.config = cfg;
+  }
   try {
     await api('/api/instances', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });
     $('#deploy-modal').classList.add('hidden');
@@ -202,6 +227,18 @@ window.openEdit = function(slug) {
   const keySet = !!(inst.config && inst.config.api_key);
   f.api_key.value = '';
   f.api_key.placeholder = keySet ? 'configured (leave blank to keep)' : 'not set — required for manual backups';
+  const svc = state.services[inst.app] || {};
+  const webuiRow = $('#edit-webui-fields');
+  if (svc.webui_auth) {
+    webuiRow.classList.remove('hidden');
+    f.webui_username.value = inst.webui_username || state.settings.webui_default_username || 'admin';
+    f.webui_password.value = '';
+    f.webui_password.placeholder = inst.webui_password_set ? 'configured (leave blank to keep)' : (state.settings.webui_default_password_set ? 'blank keeps default from Settings' : 'set a password');
+  } else {
+    webuiRow.classList.add('hidden');
+    f.webui_username.value = '';
+    f.webui_password.value = '';
+  }
   $('#edit-title').textContent = 'Settings · ' + inst.slug;
   $('#edit-note').textContent = '';
   $('#edit-modal').classList.remove('hidden');
@@ -218,11 +255,24 @@ $('#edit-form').addEventListener('submit', async e => {
   };
   const key = f.api_key.value.trim();
   if (key) body.config = { api_key: key };
+  const inst = state.instances.find(i => i.slug === f.slug.value);
+  const svc = (inst && state.services[inst.app]) || {};
+  let webuiChanged = false;
+  if (svc.webui_auth) {
+    const cfg = { ...(body.config || {}) };
+    const uname = f.webui_username.value.trim();
+    const origUname = (inst.webui_username || state.settings.webui_default_username || 'admin').trim();
+    const pwd = f.webui_password.value;
+    if (uname && uname !== origUname) cfg.webui_username = uname;
+    if (pwd) cfg.webui_password = pwd;
+    if (uname !== origUname || pwd) { body.config = cfg; webuiChanged = true; }
+  }
   try {
     await api('/api/instances/' + encodeURIComponent(f.slug.value), {
       method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
     });
     $('#edit-modal').classList.add('hidden');
+    if (webuiChanged) alert('Saved. Reboot the instance to apply WebUI credential changes.');
     refresh();
   } catch (err) { alert('Save failed: ' + err.message); }
 });
@@ -249,15 +299,16 @@ $('#settings-form').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
   const body = {};
-  for (const k of ['pve_url','pve_node','domain','host_media_root','host_scratch_root','host_backup_root','pve_token_id','pve_token_secret','pve_root_password']) {
+  for (const k of ['pve_url','pve_node','domain','host_media_root','host_scratch_root','host_backup_root','pve_token_id','pve_token_secret','pve_root_password','webui_default_username','webui_default_password']) {
     const v = f[k].value.trim();
     if (k === 'pve_token_secret' && !v) continue;
     if (k === 'pve_root_password' && !v) continue;
+    if (k === 'webui_default_password' && !v) continue;
     if (k === 'pve_token_id' && state.settings.pve_token_id_set && !v) continue;
     body[k] = v;
   }
   try { await api('/api/settings', { method:'PUT', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });
-    f.pve_token_secret.value = ''; f.pve_root_password.value = ''; refresh();
+    f.pve_token_secret.value = ''; f.pve_root_password.value = ''; f.webui_default_password.value = ''; refresh();
   } catch (err) { alert('Settings failed: ' + err.message); }
 });
 refresh().catch(e => { $('#health-pill').textContent = 'error'; console.error(e); });

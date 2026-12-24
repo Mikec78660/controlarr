@@ -65,6 +65,7 @@ _SERVICES = {
         "web_port": 8080,
         "config_path": "/config",
         "arr_kind": None,
+        "webui_auth": "qbittorrent",
         "env": {**_COMMON_LSIO_ENV, "WEBUI_PORT": "8080"},
         "cores": 1, "memory_mb": 2048, "disk_gb": 4,
     },
