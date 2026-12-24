@@ -122,7 +122,8 @@ _SERVICES = {
         "web_port": 3333,
         "config_path": "/root/.config/bitmagnet",
         "arr_kind": None,
-        "env": {"TZ": "Europe/Warsaw"},
+        "entrypoint": "bitmagnet worker run --keys=http_server --keys=queue_server --keys=dht_crawler",
+        "env": {"TZ": "Europe/Warsaw", "POSTGRES_HOST": "bitmagnet-db.lan", "POSTGRES_PASSWORD": "postgres"},
         "cores": 1, "memory_mb": 512, "disk_gb": 2,
     },
     "bitmagnet-db": {

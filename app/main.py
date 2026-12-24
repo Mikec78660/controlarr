@@ -418,7 +418,7 @@ async def _deploy_instance(slug: str):
             # "docker-entrypoint.sh". PVE copies that string verbatim; LXC then
             # fails to exec it because it is not an absolute path. Wrap it so
             # the container's PATH resolves the binary.
-            raw_entrypoint = str(cur.get("entrypoint") or "").strip()
+            raw_entrypoint = str(svc.get("entrypoint") or cur.get("entrypoint") or "").strip()
             if raw_entrypoint and not raw_entrypoint.startswith("/"):
                 cfg_data["entrypoint"] = "/bin/sh -c " + shlex.quote("exec " + raw_entrypoint)
             env_pairs: dict[str, str] = {}
@@ -428,6 +428,16 @@ async def _deploy_instance(slug: str):
                     env_pairs[k] = v
             for k, v in (svc.get("env") or {}).items():
                 env_pairs[str(k)] = str(v)
+            if inst.get("app") == "bitmagnet":
+                db_insts = [
+                    x for x in db.list_instances()
+                    if x.get("app") == "bitmagnet-db" and x.get("slug") != slug
+                ]
+                if db_insts:
+                    dev_slug = str(slug).endswith("-dev")
+                    same = [x for x in db_insts if str(x.get("slug", "")).endswith("-dev") == dev_slug]
+                    db_inst = (same or db_insts)[0]
+                    env_pairs["POSTGRES_HOST"] = db_inst.get("hostname") or f"{db_inst['slug']}.lan"
             if svc.get("webui_auth") == "qbittorrent":
                 qbt_env, qbt_entrypoint = _qbt_config_env(inst)
                 if qbt_entrypoint:
