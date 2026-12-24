@@ -462,7 +462,7 @@ async def _deploy_instance(slug: str):
                 _log(
                     "error",
                     f"deploy {slug}: mounts not applied — Proxmox requires the root@pam password ticket for bind mounts; "
-                    f"set Proxmox root password in Settings. Tried: {mount_desc}. Error: {e}",
+                    f"set 'Proxmox root@pam password' on the top-bar Settings page (not the per-instance Settings dialog). Tried: {mount_desc}. Error: {e}",
                 )
             else:
                 _log("warn", f"deploy {slug}: mounts config failed: {e}")
@@ -1261,6 +1261,14 @@ async def pve_status():
 
 if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+
+@app.middleware("http")
+async def _no_store_web_assets(request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/")

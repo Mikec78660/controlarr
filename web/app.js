@@ -158,6 +158,7 @@ window.openDeploy = function(appId) {
   $('#restore-row').classList.add('hidden');
   f.restore_from_backup.checked = false;
   $('#deploy-note').textContent = '';
+  $('#deploy-rootpw-note').classList.toggle('hidden', !!state.settings.pve_root_password_set);
   $('#deploy-modal').classList.remove('hidden');
   checkBackup();
 };

@@ -53,7 +53,7 @@
         <label>Domain<input name="domain" placeholder="lan" /></label>
         <label>API token ID<input name="pve_token_id" placeholder="root@pam!controlarr" /></label>
         <label>API token secret<input name="pve_token_secret" type="password" placeholder="leave blank to keep" autocomplete="off" /></label>
-        <label>Proxmox root password (optional; required for bind mounts/GPU via API)<input name="pve_root_password" type="password" placeholder="leave blank to keep" autocomplete="off" /></label>
+        <label>Proxmox root@pam password (required for bind mounts/GPU via API)<input name="pve_root_password" type="password" placeholder="not set — needed for bind mounts/GPU" autocomplete="off" /></label>
         <label>Host media root<input name="host_media_root" placeholder="/mnt/storage/dev-media" /></label>
         <label>Host scratch root<input name="host_scratch_root" placeholder="/mnt/storage/dev-scratch" /></label>
         <label>Host backup root<input name="host_backup_root" placeholder="/mnt/storage/dev-backups" /></label>
@@ -84,6 +84,7 @@
           <label class="check"><input type="checkbox" name="autogrow_enabled" /> Auto-grow disk at <input name="autogrow_threshold" type="number" value="90" min="1" max="99" style="width:58px" />% by <input name="autogrow_increment_gb" type="number" step="0.1" value="0.5" style="width:64px" /> GB</label>
           <label class="check hidden" id="restore-row"><input type="checkbox" name="restore_from_backup" /> Restore from existing backup found for this service</label>
         </div>
+        <p class="note hidden" id="deploy-rootpw-note">Proxmox root@pam password is not set — bind mounts and GPU passthrough will be skipped. Set it on the top-bar Settings page.</p>
         <div class="modal-foot"><span id="deploy-note" class="note"></span><button type="submit">Deploy</button></div>
       </form>
     </div>
@@ -106,6 +107,7 @@
         <div class="checks">
           <label class="check"><input type="checkbox" name="autogrow_enabled" /> Auto-grow rootfs at <input name="autogrow_threshold" type="number" value="90" min="1" max="99" style="width:58px" />% by <input name="autogrow_increment_gb" type="number" step="0.1" value="0.5" style="width:64px" /> GB</label>
         </div>
+        <p class="note">Proxmox root@pam password is global: top-bar Settings → Proxmox root@pam password.</p>
         <div class="modal-foot"><span id="edit-note" class="note"></span><button type="submit">Save settings</button></div>
       </form>
     </div>
