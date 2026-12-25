@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 from pathlib import Path
@@ -14,6 +15,8 @@ from . import catalog, db
 ARR_API = {"sonarr": "v3", "radarr": "v3", "lidarr": "v1", "prowlarr": "v1", "chaptarr": "v1"}
 ROOT_PATHS = {"sonarr": "/Media/TV", "radarr": "/Media/Movies", "lidarr": "/Media/Music", "chaptarr": "/Media/Books"}
 PROWLARR_IMPL = {"sonarr": "Sonarr", "radarr": "Radarr", "lidarr": "Lidarr", "chaptarr": "Readarr"}
+# NeutArr manages Sonarr/Radarr/Lidarr/Readarr; Chaptarr is API-compatible with Readarr.
+NEUTARR_APP_KINDS = {"sonarr": "sonarr", "radarr": "radarr", "lidarr": "lidarr", "readarr": "chaptarr"}
 _ARR_KINDS = set(ARR_API)
 _APP_KINDS = {"sonarr", "radarr", "lidarr", "chaptarr"}
 
@@ -589,6 +592,98 @@ async def _ensure_qbt_categories(
     return result
 
 
+async def _sync_neutarr(
+    client: httpx.AsyncClient,
+    inst: dict,
+    cfg: dict,
+    arrs: list[tuple[dict, dict, str]],
+) -> dict[str, int]:
+    """Point NeutArr at active Sonarr/Radarr/Lidarr/Chaptarr(Readarr) instances."""
+    result = {"updated": 0, "errors": 0, "setup_required": 0}
+    base = _webui_url(inst)
+    if not base:
+        return result
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    api_key = str(cfg.get("api_key") or "").strip()
+    if api_key:
+        headers["X-Api-Key"] = api_key
+
+    # NeutArr blocks every API route with 401 "Setup required" until the first
+    # admin user exists. Wait for login setup instead of logging an error.
+    try:
+        sr = await client.get(f"{base}/api/auth/status")
+        if sr.status_code == 200 and not (sr.json() or {}).get("has_users"):
+            result["setup_required"] = 1
+            return result
+    except Exception:  # noqa: BLE001
+        pass
+
+    for napp, kind in NEUTARR_APP_KINDS.items():
+        targets = [
+            (ti, tc) for ti, tc, k in arrs
+            if k == kind and str(tc.get("api_key") or "").strip()
+        ]
+        if not targets:
+            continue
+        url = f"{base}/api/settings/{napp}"
+        try:
+            r = await client.get(url, headers=headers)
+            if r.status_code == 401:
+                result["setup_required"] = 1
+                return result
+            r.raise_for_status()
+            settings = r.json() or {}
+            before = json.dumps(settings, sort_keys=True)
+            instances = [dict(item) for item in (settings.get("instances") or []) if isinstance(item, dict)]
+            for ti, tc in targets:
+                target_url = _webui_url(ti)
+                if not target_url:
+                    continue
+                name = str(ti.get("slug") or "").strip()
+                key = str(tc.get("api_key") or "").strip()
+                found = next(
+                    (
+                        item for item in instances
+                        if str(item.get("name") or "").strip() == name
+                        or str(item.get("api_url") or "").rstrip("/") == target_url.rstrip("/")
+                    ),
+                    None,
+                )
+                if found is not None:
+                    found["name"] = name
+                    found["api_url"] = target_url
+                    found["api_key"] = key
+                    found["enabled"] = True
+                else:
+                    instances.append({
+                        "name": name,
+                        "api_url": target_url,
+                        "api_key": key,
+                        "enabled": True,
+                    })
+            # Drop the untouched "Default" placeholder once real instances exist.
+            if any(str(i.get("api_url") or "").strip() for i in instances):
+                instances = [
+                    i for i in instances
+                    if not (
+                        str(i.get("name") or "").strip().casefold() == "default"
+                        and not str(i.get("api_url") or "").strip()
+                        and not str(i.get("api_key") or "").strip()
+                    )
+                ]
+            settings["instances"] = instances
+            if json.dumps(settings, sort_keys=True) != before:
+                pr = await client.post(url, headers=headers, json=settings)
+                if pr.status_code >= 400:
+                    raise RuntimeError(f"HTTP {pr.status_code} {pr.text[:300]}")
+                result["updated"] += 1
+                _log("info", f"autoconfig: updated NeutArr {inst['slug']} {napp} instances")
+        except Exception as e:  # noqa: BLE001
+            _log("warn", f"autoconfig: {inst['slug']}: NeutArr {napp} setup failed: {e}")
+            result["errors"] += 1
+    return result
+
+
 async def auto_configure(reason: str = "manual") -> dict[str, int]:
     """Discover keys and reconcile root folders, Prowlarr apps and qBittorrent clients."""
     summary = {
@@ -601,6 +696,7 @@ async def auto_configure(reason: str = "manual") -> dict[str, int]:
         "categories_added": 0,
         "categories_updated": 0,
         "bazarr_updated": 0,
+        "neutarr_updated": 0,
         "errors": 0,
     }
     instances = db.list_instances()
@@ -612,6 +708,7 @@ async def auto_configure(reason: str = "manual") -> dict[str, int]:
     arrs: list[tuple[dict, dict, str]] = []
     qbts: list[tuple[dict, dict]] = []
     bazarrs: list[tuple[dict, dict]] = []
+    neutarrs: list[tuple[dict, dict]] = []
     async with httpx.AsyncClient(timeout=12) as client:
         # 1. Capture API keys from every running Arr service.
         for inst in active:
@@ -629,6 +726,8 @@ async def auto_configure(reason: str = "manual") -> dict[str, int]:
                 if ok:
                     summary["keys"] += 1
                     bazarrs.append((inst, cfg))
+            elif inst.get("app") == "neutarr":
+                neutarrs.append((inst, dict(inst.get("config") or {})))
 
         # 2. Ensure media root folders exist in Sonarr/Radarr/Lidarr.
         for inst, cfg, kind in arrs:
@@ -682,12 +781,26 @@ async def auto_configure(reason: str = "manual") -> dict[str, int]:
                 _log("warn", f"autoconfig: {inst['slug']}: Bazarr setup failed: {e}")
                 summary["errors"] += 1
 
+        # 7. Point NeutArr at every active Arr instance (requires first-run setup).
+        for inst, cfg in neutarrs:
+            try:
+                res = await _sync_neutarr(client, inst, cfg, arrs)
+                if res["updated"]:
+                    summary["neutarr_updated"] += res["updated"]
+                    _log("info", f"autoconfig: configured NeutArr {inst['slug']} integrations")
+                elif res.get("setup_required"):
+                    _log("info", f"autoconfig: {inst['slug']}: waiting for NeutArr first-run setup")
+                summary["errors"] += res["errors"]
+            except Exception as e:  # noqa: BLE001
+                _log("warn", f"autoconfig: {inst['slug']}: NeutArr setup failed: {e}")
+                summary["errors"] += 1
+
     _log(
         "info",
         f"autoconfig ({reason}): keys={summary['keys']} rootfolders+{summary['roots_added']} "
         f"prowlarr+{summary['prowlarr_added']} downloadclients+{summary['downloads_added']} "
         f"categories+{summary['categories_added']}/{summary['categories_updated']} "
-        f"bazarr={summary['bazarr_updated']} errors={summary['errors']}",
+        f"bazarr={summary['bazarr_updated']} neutarr={summary['neutarr_updated']} errors={summary['errors']}",
     )
     return summary
 
