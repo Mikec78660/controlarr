@@ -1,7 +1,7 @@
 # controlarr
 
 Control plane + Proxmox installer for the media stack (Sonarr, Radarr, Lidarr,
-Prowlarr, qBittorrent, Tdarr, bitmagnet, Jellyfin).
+Chaptarr, Prowlarr, qBittorrent, Tdarr, bitmagnet, Jellyfin).
 
 The controlarr LXC runs the web UI, tracks every deployed app instance, drives
 backups, and provides the shared backup store that every app writes into.
@@ -35,6 +35,7 @@ node, and starts the UI on port 8080.
 | mp2 | /Media/Music       | Music library                             |
 | mp3 | /Scratch           | Downloads / Tdarr staging / health checks |
 | mp4 | /Backups           | App backups from controlarr               |
+| mp5 | /Media/Books       | Books library (Chaptarr audiobooks/eBooks)|
 
 The numbering is fixed even when an app does not use a given library, so every
 LXC has the same layout and can be moved or rebuilt without surprises.
@@ -61,7 +62,7 @@ instead of an IP.
 - Tdarr is split into `tdarr` (server) and `tdarr-node` (GPU worker) catalog
   entries so nodes can live on GPU hosts independently of the server.
 - Catalog includes `bitmagnet` and `bitmagnet-db` as separate services.
-- Every LXC gets mp0-mp4, including `/Backups` (mp4). Backups live on the
+- Every service LXC gets mp0-mp5, including `/Backups` (mp4) and `/Media/Books` (mp5). Backups live on the
   controlarr LXC rootfs (`/var/lib/controlarr/backups`) and are exported over
   NFSv3 (unfs3 on port 2049). The Proxmox host mounts the export at
   `/mnt/storage/controlarr-backups` and binds it into LXCs as mp4; the installer

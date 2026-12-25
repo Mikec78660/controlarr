@@ -1,6 +1,6 @@
 """Service catalog: OCI images deployed directly as Proxmox LXCs."""
 
-ALL_MOUNTS = ["mp0", "mp1", "mp2", "mp3", "mp4"]
+ALL_MOUNTS = ["mp0", "mp1", "mp2", "mp3", "mp4", "mp5"]
 
 MOUNTS = {
     "mp0": {"container_path": "/Media/Movies", "kind": "movies"},
@@ -8,6 +8,7 @@ MOUNTS = {
     "mp2": {"container_path": "/Media/Music", "kind": "music"},
     "mp3": {"container_path": "/Scratch", "kind": "scratch"},
     "mp4": {"container_path": "/Backups", "kind": "backups"},
+    "mp5": {"container_path": "/Media/Books", "kind": "books"},
 }
 
 _COMMON_LSIO_ENV = {"PUID": "1000", "PGID": "1000", "TZ": "Europe/Warsaw"}
@@ -43,6 +44,17 @@ _SERVICES = {
         "web_port": 8686,
         "config_path": "/config",
         "arr_kind": "lidarr",
+        "env": {**_COMMON_LSIO_ENV},
+        "cores": 1, "memory_mb": 1024, "disk_gb": 4,
+    },
+    "chaptarr": {
+        "name": "Chaptarr",
+        "description": "Book collection manager (audiobooks and eBooks)",
+        "oci_image": "docker.io/chaptarr/chaptarr:latest",
+        "repo": "https://github.com/Mikec78660/Chaptarr",
+        "web_port": 8789,
+        "config_path": "/config",
+        "arr_kind": "chaptarr",
         "env": {**_COMMON_LSIO_ENV},
         "cores": 1, "memory_mb": 1024, "disk_gb": 4,
     },

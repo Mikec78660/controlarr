@@ -416,6 +416,7 @@ async def _deploy_instance(slug: str):
             "mp2": f"{media}/Music,mp=/Media/Music",
             "mp3": f"{scratch},mp=/Scratch",
             "mp4": f"{backups},mp=/Backups",
+            "mp5": f"{media}/Books,mp=/Media/Books",
         }
         try:
             cur = await client.lxc_config(node, vmid)
@@ -1094,9 +1095,9 @@ async def backup_instance(slug: str):
         raise HTTPException(404, "instance not found")
     svc = catalog.SERVICES.get(inst.get("app")) or {}
     arr_kind = svc.get("arr_kind")
-    api_versions = {"sonarr": "v3", "radarr": "v3", "lidarr": "v1", "prowlarr": "v1"}
+    api_versions = {"sonarr": "v3", "radarr": "v3", "lidarr": "v1", "prowlarr": "v1", "chaptarr": "v1"}
     if arr_kind not in api_versions:
-        raise HTTPException(400, f"backup is not supported for {inst.get('app')} (supported: sonarr, radarr, lidarr, prowlarr)")
+        raise HTTPException(400, f"backup is not supported for {inst.get('app')} (supported: sonarr, radarr, lidarr, prowlarr, chaptarr)")
     cfg = inst.get("config") or {}
     api_key = (cfg.get("api_key") or "").strip()
     if not api_key:

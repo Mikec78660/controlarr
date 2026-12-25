@@ -9,11 +9,11 @@ import httpx
 
 from . import catalog, db
 
-ARR_API = {"sonarr": "v3", "radarr": "v3", "lidarr": "v1", "prowlarr": "v1"}
-ROOT_PATHS = {"sonarr": "/Media/TV", "radarr": "/Media/Movies", "lidarr": "/Media/Music"}
-PROWLARR_IMPL = {"sonarr": "Sonarr", "radarr": "Radarr", "lidarr": "Lidarr"}
+ARR_API = {"sonarr": "v3", "radarr": "v3", "lidarr": "v1", "prowlarr": "v1", "chaptarr": "v1"}
+ROOT_PATHS = {"sonarr": "/Media/TV", "radarr": "/Media/Movies", "lidarr": "/Media/Music", "chaptarr": "/Media/Books"}
+PROWLARR_IMPL = {"sonarr": "Sonarr", "radarr": "Radarr", "lidarr": "Lidarr", "chaptarr": "Readarr"}
 _ARR_KINDS = set(ARR_API)
-_APP_KINDS = {"sonarr", "radarr", "lidarr"}
+_APP_KINDS = {"sonarr", "radarr", "lidarr", "chaptarr"}
 
 _LOCK = asyncio.Lock()
 _TASKS: set[asyncio.Task] = set()
@@ -146,6 +146,32 @@ async def _ensure_root_folder(client: httpx.AsyncClient, inst: dict, kind: str, 
                         body[field] = profiles[0].get("id")
             except Exception:  # noqa: BLE001
                 pass
+    elif kind == "chaptarr":
+        # Chaptarr is a Readarr fork with per-media-type root folder settings.
+        # A Mixed folder accepts both audiobooks and ebooks under one path.
+        body.update({
+            "name": "Books",
+            "folderType": 0,
+            "placeEbooksWithAudiobooks": True,
+            "isCalibreLibrary": False,
+            "defaultTags": [],
+        })
+        for media in ("audiobook", "ebook"):
+            settings: dict[str, Any] = {}
+            for endpoint, field in (
+                ("qualityprofile", "qualityProfileId"),
+                ("metadataprofile", "metadataProfileId"),
+            ):
+                pr = await client.get(
+                    f"{base}{root}/{endpoint}?mediaType={media}", headers=headers
+                )
+                if pr.status_code == 200:
+                    profiles = pr.json() or []
+                    if isinstance(profiles, list) and profiles:
+                        settings[field] = profiles[0].get("id")
+            if "qualityProfileId" not in settings or "metadataProfileId" not in settings:
+                raise RuntimeError(f"Chaptarr has no {media} quality/metadata profile")
+            body[media] = settings
     rr = await client.post(f"{base}{root}/rootfolder", headers=headers, json=body)
     if rr.status_code >= 400:
         raise RuntimeError(f"POST rootfolder {path} failed: HTTP {rr.status_code} {rr.text[:300]}")

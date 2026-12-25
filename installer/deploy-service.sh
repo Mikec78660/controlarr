@@ -16,6 +16,7 @@ case "$APP" in
   sonarr)      DEFAULT_SLUG=sonarr;      IMAGE="lscr.io/linuxserver/sonarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; WEB_PORT=8989; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
   radarr)      DEFAULT_SLUG=radarr;      IMAGE="lscr.io/linuxserver/radarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; WEB_PORT=7878; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
   lidarr)      DEFAULT_SLUG=lidarr;      IMAGE="lscr.io/linuxserver/lidarr:latest";      DEF_CORES=1; DEF_MEM=1024; DEF_DISK=4; WEB_PORT=8686; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  chaptarr)    DEFAULT_SLUG=chaptarr;    IMAGE="docker.io/chaptarr/chaptarr:latest";   DEF_CORES=1; DEF_MEM=1024; DEF_DISK=4; WEB_PORT=8789; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
   prowlarr)    DEFAULT_SLUG=prowlarr;    IMAGE="lscr.io/linuxserver/prowlarr:latest";    DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; WEB_PORT=9696; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
   qbittorrent) DEFAULT_SLUG=qbittorrent; IMAGE="lscr.io/linuxserver/qbittorrent:latest"; DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; WEB_PORT=8080; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw WEBUI_PORT=8080" ;;
   tdarr)       DEFAULT_SLUG=tdarr;       IMAGE="ghcr.io/haveagitgat/tdarr:latest";       DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; WEB_PORT=8265; ENV_DEFAULTS="TZ=Europe/Warsaw serverPort=8266 webUIPort=8265" ;;
@@ -69,12 +70,13 @@ pct create "$CT_ID" "local:vztmpl/$(basename "$TAR")" \
   --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp,host-managed=1" \
   --unprivileged 1 --onboot 1
 
-# Standard mount schema mp0..mp4
+# Standard mount schema mp0..mp5
 [ -d "$MEDIA_ROOT/Movies" ] && pct set "$CT_ID" -mp0 "$MEDIA_ROOT/Movies,mp=/Media/Movies"
 [ -d "$MEDIA_ROOT/TV" ] && pct set "$CT_ID" -mp1 "$MEDIA_ROOT/TV,mp=/Media/TV"
 [ -d "$MEDIA_ROOT/Music" ] && pct set "$CT_ID" -mp2 "$MEDIA_ROOT/Music,mp=/Media/Music"
 [ -d "$SCRATCH_ROOT" ] && pct set "$CT_ID" -mp3 "$SCRATCH_ROOT,mp=/Scratch"
 [ -d "$BACKUP_ROOT" ] && pct set "$CT_ID" -mp4 "$BACKUP_ROOT,mp=/Backups"
+[ -d "$MEDIA_ROOT/Books" ] && pct set "$CT_ID" -mp5 "$MEDIA_ROOT/Books,mp=/Media/Books"
 
 # Runtime env: PVE's OCI env import is not reliably applied to PID 1, so write
 # explicit lxc.environment.runtime lines (pmxcfs CT config).

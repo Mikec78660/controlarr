@@ -15,7 +15,7 @@
 
 1. pull the app image as an OCI archive into the Proxmox template cache (`skopeo copy docker://... oci-archive:...`) — or use a prebuilt archive
 2. `pct create` an unprivileged LXC directly from that OCI archive (PVE 9 imports the image, creates the base dirs and maps Entrypoint/Cmd to `lxc.init.cmd`; `cwd` from the image)
-3. apply standard mount points mp0-mp4 and runtime environment via `lxc.environment.runtime` lines in the CT config (Proxmox Options -> Environment)
+3. apply standard mount points mp0-mp5 and runtime environment via `lxc.environment.runtime` lines in the CT config (Proxmox Options -> Environment)
 4. for GPU services (tdarr-node) append device passthrough: `/dev/dri` and/or `/dev/nvidia*` bind mounts + cgroup2 allow rules
 5. start the CT; the app runs as PID 1 (no Docker inside)
 6. configure the app backup target to /Backups
@@ -36,7 +36,7 @@ CT hostname, so all integration URLs use hostnames: `http://sonarr.lan:8989`,
 - Dev shares live on pve-1 (`pve-1.lan`), under `/mnt/storage/dev-*`.
 - Media and scratch are NFS exports mounted on the Proxmox host (e.g. under
   /mnt/pve/<share>) and bound into LXCs as standard Proxmox mount points:
-  mp0=/Media/Movies, mp1=/Media/TV, mp2=/Media/Music, mp3=/Scratch.
+  mp0=/Media/Movies, mp1=/Media/TV, mp2=/Media/Music, mp3=/Scratch, mp5=/Media/Books.
 - Unprivileged LXCs cannot mount NFS themselves: even with features mount=nfs
   the kernel refuses mount(2) for the nfs fstype inside a user namespace
   (EPERM). Host-managed NFS mount + Proxmox mp bind is the portable, working

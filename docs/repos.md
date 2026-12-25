@@ -12,6 +12,7 @@ GitHub fork where our changes live).
 | Sonarr | https://github.com/Mikec78660/Sonarr | develop | lscr.io/linuxserver/sonarr:latest |
 | Radarr | https://github.com/Mikec78660/Radarr | develop | lscr.io/linuxserver/radarr:latest |
 | Lidarr | https://github.com/Mikec78660/Lidarr | develop | lscr.io/linuxserver/lidarr:latest |
+| Chaptarr | https://github.com/Mikec78660/Chaptarr | develop | docker.io/chaptarr/chaptarr:latest |
 | Prowlarr | https://github.com/Mikec78660/Prowlarr | develop | lscr.io/linuxserver/prowlarr:latest |
 | qBittorrent | https://github.com/Mikec78660/qBittorrent | master | lscr.io/linuxserver/qbittorrent:latest |
 | qBittorrent (official) | https://github.com/qbittorrent/docker-qbittorrent-nox | main | ghcr.io/qbittorrent/docker-qbittorrent-nox:latest |
@@ -45,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/Mikec78660/controlarr/main/installe
 `installer/install-controllarr.sh` is standalone (safe to pipe to bash): it
 installs skopeo if missing, pulls `ghcr.io/mikec78660/controlarr:latest` as an
 OCI archive into `/var/lib/vz/template/cache`, creates the LXC on the Proxmox
-host it runs on, applies mp0-mp4 and environment (Options -> Environment), and
+host it runs on, applies mp0-mp5 and environment (Options -> Environment), and
 starts the UI. The deploy modal in the UI calls `GET /api/pve/nodes` to list
 cluster nodes for the target-host dropdown; without Proxmox API credentials it
 shows the local node from `CONTROLARR_PVE_NODE`.
