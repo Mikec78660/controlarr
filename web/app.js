@@ -92,6 +92,7 @@ async function refresh() {
     const rebootDisabled = !up;
     const backupDisabled = !up;
     const webUrl = i.web_url || (svc.web_port ? `http://${i.hostname}:${svc.web_port}` : null);
+    const setupToken = (i.config && i.config.setup_token) || '';
     return `<div class="svc" data-slug="${i.slug}">
       <h3><span class="status-dot ${dotCls}"></span>${i.slug}</h3>
       <p>${svc.name || i.app} · ${i.hostname}${i.vmid ? ' · CT ' + i.vmid : ''}</p>
@@ -101,6 +102,7 @@ async function refresh() {
         ${i.pve_node ? `<span class="tag">${i.pve_node}</span>` : ''}
         ${i.autogrow_enabled ? '<span class="tag">autogrow</span>' : ''}
       </div>
+      ${setupToken ? `<div class="key-cell" style="margin:8px 0"><span class="sub">First-run setup token</span> <code>${esc(setupToken)}</code><button onclick="copyText(this.dataset.value)" data-value="${esc(setupToken)}">Copy</button></div>` : ''}
       <div class="svc-actions">
         ${webUrl ? `<a class="btn primary" href="${webUrl}" target="_blank" rel="noopener">Open WebUI</a>` : ''}
         <button onclick="openEdit('${i.slug}')">Settings</button>

@@ -66,9 +66,10 @@ instead of an IP.
   discovers its API key, wires it to the active Sonarr/Radarr instances, sets
   its backup folder to `/Backups/<slug>`, and manual backups are stored under
   the shared backup root. NeutArr (missing-media hunter/upgrader for *arr apps)
-  is also in the catalog; its first-run setup token lives in `/config/.setup-token`
-  inside its LXC (or the container log), and its backups are left to the user
-  because NeutArr has no API-triggered backup endpoint.
+  is also in the catalog; controlarr generates a per-instance first-run token,
+  passes it as `NEUTARR_SETUP_TOKEN` when deploying, and shows it on the NeutArr
+  instance card with a Copy button so you do not need to read `/config/.setup-token`
+  inside the LXC. NeutArr has no API-triggered backup endpoint.
 - Every service LXC gets mp0-mp5, including `/Backups` (mp4) and `/Media/Books` (mp5). Backups live on the
   controlarr LXC rootfs (`/var/lib/controlarr/backups`) and are exported over
   NFSv3 (unfs3 on port 2049). The Proxmox host mounts the export at

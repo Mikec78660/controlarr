@@ -223,6 +223,21 @@ def _qbt_config_env(inst: dict) -> tuple[dict[str, str], str | None]:
     )
 
 
+def _ensure_setup_token(inst: dict, env_name: str | None = None) -> str:
+    """Return a per-instance first-run setup token, generating and persisting one if needed."""
+    if not env_name:
+        return ""
+    cfg = dict(inst.get("config") or {})
+    token = str(cfg.get("setup_token") or "").strip()
+    if len(token) < 16:
+        token = secrets.token_urlsafe(24)
+        cfg["setup_token"] = token
+        inst["config"] = cfg
+        if inst.get("slug"):
+            db.save_instance(inst)
+    return token
+
+
 def _public_instance(inst: dict) -> dict:
     """Instance payload safe for the dashboard: never return credential hashes."""
     out = dict(inst)
@@ -449,6 +464,9 @@ async def _deploy_instance(slug: str):
                 if qbt_entrypoint:
                     env_pairs.update(qbt_env)
                     cfg_data["entrypoint"] = qbt_entrypoint
+            setup_env = svc.get("setup_token_env")
+            if setup_env:
+                env_pairs[str(setup_env)] = _ensure_setup_token(inst, str(setup_env))
             if env_pairs:
                 cfg_data["env"] = "\0".join(f"{k}={v}" for k, v in env_pairs.items())
         except Exception as e:  # noqa: BLE001
@@ -459,6 +477,9 @@ async def _deploy_instance(slug: str):
                 if qbt_entrypoint:
                     fallback_env.update(qbt_env)
                     cfg_data["entrypoint"] = qbt_entrypoint
+            setup_env = svc.get("setup_token_env")
+            if setup_env:
+                fallback_env[str(setup_env)] = _ensure_setup_token(inst, str(setup_env))
             if fallback_env:
                 cfg_data["env"] = "\0".join(f"{k}={v}" for k, v in fallback_env.items())
         web_url = _webui_url(inst)
@@ -906,6 +927,9 @@ async def upsert_instance(body: InstanceIn):
         body.config,
         (existing or {}).get("config") if existing else None,
     )
+    if svc.get("setup_token_env"):
+        payload["config"]["setup_token"] = payload["config"].get("setup_token") or ""
+        _ensure_setup_token(payload, str(svc.get("setup_token_env")))
     want_deploy = body.deploy is True
     if want_deploy and not payload.get("vmid"):
         payload["status"] = "deploying"
@@ -966,10 +990,14 @@ async def patch_instance(slug: str, body: InstancePatch):
     changes = body.model_dump(exclude_none=True)
     incoming_cfg = dict(changes.get("config") or {})
     webui_changed = any(k in incoming_cfg for k in ("webui_username", "webui_password"))
+    svc = catalog.SERVICES.get(inst.get("app")) or {}
+    setup_env = svc.get("setup_token_env")
     if "config" in changes:
         inst["config"] = _consume_webui_secrets(changes.pop("config"), inst.get("config") or {})
     for k, v in changes.items():
         inst[k] = v
+    if setup_env:
+        _ensure_setup_token(inst, str(setup_env))
     db.save_instance(inst)
 
     # Apply resource changes to the running LXC through the Proxmox API when configured.
@@ -990,6 +1018,25 @@ async def patch_instance(slug: str, body: InstancePatch):
             if webui_changed and svc.get("webui_auth") == "qbittorrent":
                 if await _apply_qbt_webui_credentials(client, inst["pve_node"], int(inst["vmid"]), inst):
                     db.add_event("info", f"{slug}: WebUI credentials staged; reboot the instance to apply")
+            if setup_env:
+                token = _ensure_setup_token(inst, str(setup_env))
+                if token:
+                    cur = await client.lxc_config(inst["pve_node"], int(inst["vmid"]))
+                    env_pairs: dict[str, str] = {}
+                    for part in str(cur.get("env") or "").split("\0"):
+                        if "=" in part:
+                            k, v = part.split("=", 1)
+                            env_pairs[k] = v
+                    if env_pairs.get(str(setup_env)) != token:
+                        env_pairs[str(setup_env)] = token
+                        upid = await client.lxc_update_config(
+                            inst["pve_node"],
+                            int(inst["vmid"]),
+                            {"env": "\0".join(f"{k}={v}" for k, v in env_pairs.items())},
+                        )
+                        if isinstance(upid, str) and upid.startswith("UPID"):
+                            await client.wait_task(inst["pve_node"], upid, timeout=180)
+                        db.add_event("info", f"{slug}: first-run setup token staged; reboot the instance to apply")
         except Exception as e:  # noqa: BLE001
             db.add_event("warn", f"settings apply failed for {slug}: {e}")
     svc = catalog.SERVICES.get(inst.get("app")) or {}

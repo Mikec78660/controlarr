@@ -120,6 +120,7 @@ _SERVICES = {
         "web_port": 9705,
         "config_path": "/config",
         "arr_kind": None,
+        "setup_token_env": "NEUTARR_SETUP_TOKEN",
         "env": {
             "PUID": "1000", "PGID": "1000", "TZ": "Europe/Warsaw",
             "NEUTARR_CONFIG_DIR": "/config",
