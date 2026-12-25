@@ -71,8 +71,8 @@ import sys
 
 conf = pathlib.Path(os.environ.get("CONTROLARR_QBT_CONF", "/config/qBittorrent/qBittorrent.conf"))
 migration = os.environ.get("CONTROLARR_QBT_MIGRATION", "12")
-save_path = os.environ.get("CONTROLARR_QBT_SAVE_PATH", "/Scratch/")
-temp_path = os.environ.get("CONTROLARR_QBT_TEMP_PATH", "/Scratch/incomplete/")
+save_path = os.environ.get("CONTROLARR_QBT_SAVE_PATH", "/downloads")
+temp_path = os.environ.get("CONTROLARR_QBT_TEMP_PATH", "/downloads/incomplete")
 temp_enabled = os.environ.get("CONTROLARR_QBT_TEMP_ENABLED", "").lower() == "true"
 webui_port = os.environ.get("QBT_WEBUI_PORT") or os.environ.get("WEBUI_PORT") or "8080"
 user = os.environ.get("CONTROLARR_WEBUI_USER", "").strip()
@@ -166,16 +166,16 @@ def _qbt_profile(inst: dict) -> dict[str, str]:
         return {
             "conf": "/config/qBittorrent/config/qBittorrent.conf",
             "migration": "9999",
-            "save_path": "/Scratch",
-            "temp_path": "/Scratch/temp",
+            "save_path": "/downloads",
+            "temp_path": "/downloads/temp",
             "temp_enabled": "true",
             "exec": "/sbin/tini -g -- /entrypoint.sh",
         }
     return {
         "conf": "/config/qBittorrent/qBittorrent.conf",
         "migration": "12",
-        "save_path": "/Scratch/",
-        "temp_path": "/Scratch/incomplete/",
+        "save_path": "/downloads",
+        "temp_path": "/downloads/incomplete",
         "temp_enabled": "false",
         "exec": "/init",
     }

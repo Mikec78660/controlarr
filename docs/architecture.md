@@ -36,7 +36,7 @@ CT hostname, so all integration URLs use hostnames: `http://sonarr.lan:8989`,
 - Dev shares live on pve-1 (`pve-1.lan`), under `/mnt/storage/dev-*`.
 - Media and scratch are NFS exports mounted on the Proxmox host (e.g. under
   /mnt/pve/<share>) and bound into LXCs as standard Proxmox mount points:
-  mp0=/Media/Movies, mp1=/Media/TV, mp2=/Media/Music, mp3=/Scratch, mp5=/Media/Books.
+  mp0=/Media/Movies, mp1=/Media/TV, mp2=/Media/Music, mp3=/Scratch, mp4=/Backups, mp5=/Media/Books.
 - Unprivileged LXCs cannot mount NFS themselves: even with features mount=nfs
   the kernel refuses mount(2) for the nfs fstype inside a user namespace
   (EPERM). Host-managed NFS mount + Proxmox mp bind is the portable, working
@@ -53,3 +53,6 @@ CT hostname, so all integration URLs use hostnames: `http://sonarr.lan:8989`,
 App catalogs define types, instances define deployments. All links between apps
 (Prowlarr -> Sonarr/Radarr, Sonarr -> qBittorrent, Tdarr references) are keyed by
 instance slug, never by app type, so `radarr-4k` and `radarr-1080p` can coexist.
+qBittorrent's default save path stays `/downloads`; controlarr autoconfig creates
+a category for each Arr instance slug whose save path is `/Scratch/<slug>` so
+downloads for that instance land in the shared Scratch tree.

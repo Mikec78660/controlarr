@@ -440,6 +440,77 @@ async def _sync_download_clients(
     return result
 
 
+async def _ensure_qbt_categories(
+    client: httpx.AsyncClient,
+    qbt: dict,
+    qbt_cfg: dict,
+    arrs: list[tuple[dict, dict, str]],
+) -> dict[str, int]:
+    """Ensure every Arr instance slug exists as a qBittorrent category.
+
+    qBittorrent keeps its default download path at /downloads; each Arr instance
+    gets a category whose save path is /Scratch/<slug>, so its downloads land in
+    the shared Scratch tree for Tdarr processing.
+    """
+    result = {"added": 0, "updated": 0, "errors": 0, "missing_password": 0}
+    password = _plain_webui_password(qbt)
+    if not password:
+        result["missing_password"] += 1
+        return result
+    base = _webui_url(qbt)
+    if not base:
+        return result
+    username = _webui_username(qbt)
+    try:
+        lr = await client.post(
+            f"{base}/api/v2/auth/login",
+            data={"username": username, "password": password},
+        )
+        if lr.status_code >= 400 or lr.text.strip().lower().startswith("fail"):
+            raise RuntimeError(f"login HTTP {lr.status_code} {lr.text[:120]}")
+        cr = await client.get(f"{base}/api/v2/torrents/categories")
+        cr.raise_for_status()
+        raw = cr.json() or {}
+        if isinstance(raw, list):
+            cats = {str(c.get("name")): c for c in raw if isinstance(c, dict)}
+        else:
+            cats = raw
+    except Exception as e:  # noqa: BLE001
+        _log("warn", f"autoconfig: {qbt['slug']}: could not read qBittorrent categories: {e}")
+        result["errors"] += 1
+        return result
+
+    for arr, _arr_cfg, _kind in arrs:
+        slug = str(arr.get("slug") or "").strip()
+        if not slug:
+            continue
+        save_path = f"/Scratch/{slug}"
+        cur = cats.get(slug)
+        try:
+            if not cur:
+                r = await client.post(
+                    f"{base}/api/v2/torrents/createCategory",
+                    data={"category": slug, "savePath": save_path},
+                )
+                if r.status_code >= 400:
+                    raise RuntimeError(f"HTTP {r.status_code} {r.text[:200]}")
+                result["added"] += 1
+                _log("info", f"autoconfig: created qBittorrent category {slug} in {qbt['slug']} -> {save_path}")
+            elif str(cur.get("savePath") or "").rstrip("/") != save_path:
+                r = await client.post(
+                    f"{base}/api/v2/torrents/editCategory",
+                    data={"category": slug, "savePath": save_path},
+                )
+                if r.status_code >= 400:
+                    raise RuntimeError(f"HTTP {r.status_code} {r.text[:200]}")
+                result["updated"] += 1
+                _log("info", f"autoconfig: set qBittorrent category {slug} in {qbt['slug']} -> {save_path}")
+        except Exception as e:  # noqa: BLE001
+            _log("warn", f"autoconfig: {qbt['slug']}: failed ensuring category {slug}: {e}")
+            result["errors"] += 1
+    return result
+
+
 async def auto_configure(reason: str = "manual") -> dict[str, int]:
     """Discover keys and reconcile root folders, Prowlarr apps and qBittorrent clients."""
     summary = {
@@ -449,6 +520,8 @@ async def auto_configure(reason: str = "manual") -> dict[str, int]:
         "prowlarr_updated": 0,
         "downloads_added": 0,
         "downloads_updated": 0,
+        "categories_added": 0,
+        "categories_updated": 0,
         "errors": 0,
     }
     instances = db.list_instances()
@@ -505,10 +578,19 @@ async def auto_configure(reason: str = "manual") -> dict[str, int]:
                 summary["downloads_updated"] += res["updated"]
                 summary["errors"] += res["errors"]
 
+            # 5. Ensure each Arr instance has a qBittorrent category saving to /Scratch/<slug>.
+            target_arrs = [(i, c, k) for i, c, k in arrs if k in _APP_KINDS]
+            for qbt, qbt_cfg in qbts:
+                res = await _ensure_qbt_categories(client, qbt, qbt_cfg, target_arrs)
+                summary["categories_added"] += res["added"]
+                summary["categories_updated"] += res["updated"]
+                summary["errors"] += res["errors"]
+
     _log(
         "info",
         f"autoconfig ({reason}): keys={summary['keys']} rootfolders+{summary['roots_added']} "
         f"prowlarr+{summary['prowlarr_added']} downloadclients+{summary['downloads_added']} "
+        f"categories+{summary['categories_added']}/{summary['categories_updated']} "
         f"errors={summary['errors']}",
     )
     return summary

@@ -67,6 +67,10 @@ instead of an IP.
   NFSv3 (unfs3 on port 2049). The Proxmox host mounts the export at
   `/mnt/storage/controlarr-backups` and binds it into LXCs as mp4; the installer
   sets up that mount and persists it in `/etc/fstab`.
+- qBittorrent keeps its default download path at `/downloads`. Autoconfig creates
+  one qBittorrent category per Arr instance slug with save path
+  `/Scratch/<slug>` (for example `/Scratch/radarr-dev`), so downloads land in
+  the shared `/Scratch` tree where Tdarr can process them before import.
 - Removing an instance from the dashboard also deletes its Proxmox LXC via the
   API (force stop + purge), unless the LXC is already gone.
 - GitHub Actions (`.github/workflows/docker.yml`) builds the OCI archive and attaches
