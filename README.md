@@ -1,7 +1,7 @@
 # controlarr
 
 Control plane + Proxmox installer for the media stack (Sonarr, Radarr, Lidarr,
-Chaptarr, Prowlarr, qBittorrent, Tdarr, bitmagnet, Jellyfin).
+Chaptarr, Bazarr, NeutArr, Prowlarr, qBittorrent, Tdarr, bitmagnet, Jellyfin).
 
 The controlarr LXC runs the web UI, tracks every deployed app instance, drives
 backups, and provides the shared backup store that every app writes into.
@@ -62,6 +62,13 @@ instead of an IP.
 - Tdarr is split into `tdarr` (server) and `tdarr-node` (GPU worker) catalog
   entries so nodes can live on GPU hosts independently of the server.
 - Catalog includes `bitmagnet` and `bitmagnet-db` as separate services.
+- Bazarr (subtitles companion for Sonarr/Radarr) is in the catalog. Autoconfig
+  discovers its API key, wires it to the active Sonarr/Radarr instances, sets
+  its backup folder to `/Backups/<slug>`, and manual backups are stored under
+  the shared backup root. NeutArr (missing-media hunter/upgrader for *arr apps)
+  is also in the catalog; its first-run setup token lives in `/config/.setup-token`
+  inside its LXC (or the container log), and its backups are left to the user
+  because NeutArr has no API-triggered backup endpoint.
 - Every service LXC gets mp0-mp5, including `/Backups` (mp4) and `/Media/Books` (mp5). Backups live on the
   controlarr LXC rootfs (`/var/lib/controlarr/backups`) and are exported over
   NFSv3 (unfs3 on port 2049). The Proxmox host mounts the export at

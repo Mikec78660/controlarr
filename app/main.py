@@ -1067,7 +1067,9 @@ async def _power(slug: str, action: str):
         raise HTTPException(502, str(e)) from e
     db.add_event("info", f"instance {slug} {action}")
     svc = catalog.SERVICES.get(inst.get("app")) or {}
-    if action in ("start", "reboot") and (svc.get("arr_kind") or svc.get("webui_auth") == "qbittorrent"):
+    if action in ("start", "reboot") and (
+        svc.get("arr_kind") or svc.get("webui_auth") in ("qbittorrent", "bazarr")
+    ):
         autoconfig.schedule(reason=f"{action} {slug}", wait_slug=slug)
     return {"ok": True, "action": action}
 
@@ -1087,6 +1089,102 @@ async def reboot_instance(slug: str):
     return await _power(slug, "reboot")
 
 
+async def _backup_bazarr(inst: dict, svc: dict) -> dict:
+    """Create a Bazarr backup via its API and keep the archive in the shared backup store."""
+    slug = inst["slug"]
+    cfg = inst.get("config") or {}
+    api_key = (cfg.get("api_key") or "").strip()
+    if not api_key:
+        raise HTTPException(400, "set the service API key in the instance Edit settings first")
+    base = f"http://{inst['hostname']}:{svc.get('web_port')}"
+    headers = {"X-API-KEY": api_key}
+    dest_dir = BACKUP_ROOT / slug
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(dest_dir, 0o777)
+    except OSError:
+        pass
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            # Ensure Bazarr writes into the bind mount visible to controlarr and the service.
+            sr = await client.post(
+                f"{base}/api/system/settings",
+                headers=headers,
+                data={"settings-backup-folder": f"/Backups/{slug}"},
+            )
+            if sr.status_code >= 400:
+                _log("warn", f"backup {slug}: could not set Bazarr backup folder: HTTP {sr.status_code} {sr.text[:200]}")
+            r = await client.get(f"{base}/api/system/backups", headers=headers)
+            r.raise_for_status()
+            payload = r.json() or {}
+            items = payload.get("data") if isinstance(payload, dict) else payload
+            before_names = {
+                str(b.get("filename") or "")
+                for b in (items or [])
+                if isinstance(b, dict)
+            }
+            r = await client.post(f"{base}/api/system/backups", headers=headers)
+            r.raise_for_status()
+            fresh: list[dict] = []
+            for _ in range(60):
+                await asyncio.sleep(0.5)
+                r = await client.get(f"{base}/api/system/backups", headers=headers)
+                r.raise_for_status()
+                payload = r.json() or {}
+                items = payload.get("data") if isinstance(payload, dict) else payload
+                fresh = [
+                    b for b in (items or [])
+                    if isinstance(b, dict) and str(b.get("filename") or "") not in before_names
+                ]
+                if fresh:
+                    break
+            if not fresh:
+                raise HTTPException(504, "backup command did not produce a new backup in time")
+            backup = max(fresh, key=lambda b: str(b.get("filename") or ""))
+            filename = os.path.basename(str(backup.get("filename") or ""))
+            if not filename:
+                raise HTTPException(502, "Bazarr returned a backup without a filename")
+            dest = dest_dir / filename
+            for _ in range(20):
+                if dest.exists() and dest.stat().st_size > 0:
+                    break
+                await asyncio.sleep(0.5)
+            content = b""
+            if dest.exists() and dest.stat().st_size > 0:
+                content = dest.read_bytes()
+            else:
+                dl = None
+                for dl_path in (
+                    f"/system/backup/download/{filename}",
+                    f"/api/system/backup/download/{filename}",
+                ):
+                    dl = await client.get(f"{base}{dl_path}", headers=headers)
+                    if dl.status_code == 200 and dl.content:
+                        break
+                if dl is None or dl.status_code != 200 or not dl.content:
+                    raise HTTPException(
+                        502, f"Bazarr backup {filename} not found in shared /Backups/{slug} and download failed"
+                    )
+                content = dl.content
+                dest.write_bytes(content)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        db.add_event("warn", f"backup failed for {slug}: {e}")
+        raise HTTPException(502, f"backup failed: {e}") from e
+    stat = dest.stat()
+    result = {
+        "slug": slug,
+        "name": filename,
+        "path": str(dest),
+        "bytes": len(content),
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stat.st_mtime)),
+        "type": backup.get("type") or "backup",
+    }
+    db.add_event("info", f"backup created for {slug}: {filename} ({len(content)} bytes)")
+    return {"ok": True, "backup": result}
+
+
 @app.post("/api/instances/{slug}/backup")
 async def backup_instance(slug: str):
     """Trigger a service backup via the app API and store the archive in the backup root."""
@@ -1094,10 +1192,12 @@ async def backup_instance(slug: str):
     if not inst:
         raise HTTPException(404, "instance not found")
     svc = catalog.SERVICES.get(inst.get("app")) or {}
+    if svc.get("webui_auth") == "bazarr":
+        return await _backup_bazarr(inst, svc)
     arr_kind = svc.get("arr_kind")
     api_versions = {"sonarr": "v3", "radarr": "v3", "lidarr": "v1", "prowlarr": "v1", "chaptarr": "v1"}
     if arr_kind not in api_versions:
-        raise HTTPException(400, f"backup is not supported for {inst.get('app')} (supported: sonarr, radarr, lidarr, prowlarr, chaptarr)")
+        raise HTTPException(400, f"backup is not supported for {inst.get('app')} (supported: sonarr, radarr, lidarr, prowlarr, chaptarr, bazarr)")
     cfg = inst.get("config") or {}
     api_key = (cfg.get("api_key") or "").strip()
     if not api_key:

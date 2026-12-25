@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -115,6 +117,82 @@ async def _discover_key(client: httpx.AsyncClient, inst: dict, kind: str) -> tup
     if error:
         _log("warn", f"autoconfig: {inst['slug']}: could not read API key from initialize.json ({error})")
     return cfg, False
+
+
+async def _discover_bazarr_key(client: httpx.AsyncClient, inst: dict) -> tuple[dict, bool]:
+    """Read Bazarr's API key from the unauthenticated UI bootstrap page."""
+    cfg = dict(inst.get("config") or {})
+    url = _webui_url(inst)
+    error = ""
+    if url:
+        try:
+            r = await client.get(url + "/")
+            if r.status_code == 200:
+                m = re.search(r'apiKey["\']?\s*[:=]\s*["\']?([0-9a-fA-F]{32})', r.text)
+                key = m.group(1) if m else ""
+                if key:
+                    changed = cfg.get("api_key") != key or cfg.get("api_key_source") != "discovered"
+                    cfg["api_key"] = key
+                    cfg["api_key_source"] = "discovered"
+                    inst["config"] = cfg
+                    if changed:
+                        db.save_instance(inst)
+                        _log("info", f"autoconfig: captured API key for {inst['slug']}")
+                    return cfg, True
+                error = "apiKey not found in page"
+            else:
+                error = f"HTTP {r.status_code}"
+        except Exception as e:  # noqa: BLE001
+            error = str(e)
+    if cfg.get("api_key"):
+        inst["config"] = cfg
+        return cfg, True
+    if error:
+        _log("warn", f"autoconfig: {inst['slug']}: could not discover Bazarr API key ({error})")
+    return cfg, False
+
+
+async def _sync_bazarr(client: httpx.AsyncClient, inst: dict, cfg: dict, arrs: list[tuple[dict, dict, str]]) -> str:
+    """Point Bazarr at active Sonarr/Radarr instances and the shared backup folder."""
+    base = _webui_url(inst)
+    key = str(cfg.get("api_key") or "").strip()
+    if not base or not key:
+        return "skipped"
+    slug = inst["slug"]
+    backup_dir = Path(os.environ.get("CONTROLARR_BACKUP_ROOT", "/backups")) / slug
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(backup_dir, 0o777)
+    except OSError as e:  # noqa: BLE001
+        _log("warn", f"autoconfig: {slug}: could not prepare backup folder {backup_dir}: {e}")
+    form: dict[str, str] = {"settings-backup-folder": f"/Backups/{slug}"}
+    for kind in ("sonarr", "radarr"):
+        target = next(
+            ((i, c) for i, c, k in arrs if k == kind and str(c.get("api_key") or "").strip()),
+            None,
+        )
+        if target:
+            ti, tc = target
+            tsvc = catalog.SERVICES.get(ti.get("app")) or {}
+            port = tsvc.get("web_port")
+            if not port:
+                continue
+            form[f"settings-general-use_{kind}"] = "true"
+            form[f"settings-{kind}-ip"] = str(ti.get("hostname") or f"{ti.get('slug')}.lan")
+            form[f"settings-{kind}-port"] = str(port)
+            form[f"settings-{kind}-base_url"] = "/"
+            form[f"settings-{kind}-ssl"] = "false"
+            form[f"settings-{kind}-apikey"] = str(tc.get("api_key") or "")
+        else:
+            form[f"settings-general-use_{kind}"] = "false"
+    r = await client.post(
+        f"{base}/api/system/settings",
+        headers={"X-API-KEY": key},
+        data=form,
+    )
+    if r.status_code >= 400:
+        raise RuntimeError(f"settings HTTP {r.status_code} {r.text[:300]}")
+    return "updated"
 
 
 async def _ensure_root_folder(client: httpx.AsyncClient, inst: dict, kind: str, cfg: dict) -> str:
@@ -522,6 +600,7 @@ async def auto_configure(reason: str = "manual") -> dict[str, int]:
         "downloads_updated": 0,
         "categories_added": 0,
         "categories_updated": 0,
+        "bazarr_updated": 0,
         "errors": 0,
     }
     instances = db.list_instances()
@@ -532,6 +611,7 @@ async def auto_configure(reason: str = "manual") -> dict[str, int]:
     ]
     arrs: list[tuple[dict, dict, str]] = []
     qbts: list[tuple[dict, dict]] = []
+    bazarrs: list[tuple[dict, dict]] = []
     async with httpx.AsyncClient(timeout=12) as client:
         # 1. Capture API keys from every running Arr service.
         for inst in active:
@@ -544,6 +624,11 @@ async def auto_configure(reason: str = "manual") -> dict[str, int]:
                     arrs.append((inst, cfg, kind))
             elif svc.get("webui_auth") == "qbittorrent":
                 qbts.append((inst, dict(inst.get("config") or {})))
+            elif svc.get("webui_auth") == "bazarr":
+                cfg, ok = await _discover_bazarr_key(client, inst)
+                if ok:
+                    summary["keys"] += 1
+                    bazarrs.append((inst, cfg))
 
         # 2. Ensure media root folders exist in Sonarr/Radarr/Lidarr.
         for inst, cfg, kind in arrs:
@@ -586,12 +671,23 @@ async def auto_configure(reason: str = "manual") -> dict[str, int]:
                 summary["categories_updated"] += res["updated"]
                 summary["errors"] += res["errors"]
 
+        # 6. Point Bazarr at Sonarr/Radarr and the shared backup folder.
+        for inst, cfg in bazarrs:
+            try:
+                res = await _sync_bazarr(client, inst, cfg, arrs)
+                if res == "updated":
+                    summary["bazarr_updated"] += 1
+                    _log("info", f"autoconfig: configured Bazarr {inst['slug']}")
+            except Exception as e:  # noqa: BLE001
+                _log("warn", f"autoconfig: {inst['slug']}: Bazarr setup failed: {e}")
+                summary["errors"] += 1
+
     _log(
         "info",
         f"autoconfig ({reason}): keys={summary['keys']} rootfolders+{summary['roots_added']} "
         f"prowlarr+{summary['prowlarr_added']} downloadclients+{summary['downloads_added']} "
         f"categories+{summary['categories_added']}/{summary['categories_updated']} "
-        f"errors={summary['errors']}",
+        f"bazarr={summary['bazarr_updated']} errors={summary['errors']}",
     )
     return summary
 

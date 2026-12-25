@@ -16,6 +16,8 @@ GitHub fork where our changes live).
 | Prowlarr | https://github.com/Mikec78660/Prowlarr | develop | lscr.io/linuxserver/prowlarr:latest |
 | qBittorrent | https://github.com/Mikec78660/qBittorrent | master | lscr.io/linuxserver/qbittorrent:latest |
 | qBittorrent (official) | https://github.com/qbittorrent/docker-qbittorrent-nox | main | ghcr.io/qbittorrent/docker-qbittorrent-nox:latest |
+| Bazarr | https://github.com/morpheus65535/bazarr | master | ghcr.io/linuxserver/bazarr:latest |
+| NeutArr | https://github.com/I-am-PUID-0/NeutArr | dev | docker.io/iampuid0/neutarr:latest |
 | Tdarr (server + node) | https://github.com/Mikec78660/Tdarr | master | ghcr.io/haveagitgat/tdarr:latest / tdarr_node:latest |
 | bitmagnet | https://github.com/Mikec78660/bitmagnet | main | ghcr.io/mikec78660/bitmagnet:latest |
 | bitmagnet-db | upstream postgres:16 | — | postgres:16 |

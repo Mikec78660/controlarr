@@ -17,6 +17,8 @@ case "$APP" in
   radarr)      DEFAULT_SLUG=radarr;      IMAGE="lscr.io/linuxserver/radarr:latest";      DEF_CORES=1; DEF_MEM=768;  DEF_DISK=4; WEB_PORT=7878; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
   lidarr)      DEFAULT_SLUG=lidarr;      IMAGE="lscr.io/linuxserver/lidarr:latest";      DEF_CORES=1; DEF_MEM=1024; DEF_DISK=4; WEB_PORT=8686; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
   chaptarr)    DEFAULT_SLUG=chaptarr;    IMAGE="docker.io/chaptarr/chaptarr:latest";   DEF_CORES=1; DEF_MEM=1024; DEF_DISK=4; WEB_PORT=8789; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  bazarr)      DEFAULT_SLUG=bazarr;      IMAGE="ghcr.io/linuxserver/bazarr:latest";   DEF_CORES=1; DEF_MEM=512;  DEF_DISK=4; WEB_PORT=6767; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
+  neutarr)     DEFAULT_SLUG=neutarr;     IMAGE="docker.io/iampuid0/neutarr:latest";   DEF_CORES=1; DEF_MEM=1024; DEF_DISK=4; WEB_PORT=9705; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw NEUTARR_CONFIG_DIR=/config" ;;
   prowlarr)    DEFAULT_SLUG=prowlarr;    IMAGE="lscr.io/linuxserver/prowlarr:latest";    DEF_CORES=1; DEF_MEM=512;  DEF_DISK=2; WEB_PORT=9696; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw" ;;
   qbittorrent) DEFAULT_SLUG=qbittorrent; IMAGE="lscr.io/linuxserver/qbittorrent:latest"; DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; WEB_PORT=8080; ENV_DEFAULTS="PUID=1000 PGID=1000 TZ=Europe/Warsaw WEBUI_PORT=8080" ;;
   tdarr)       DEFAULT_SLUG=tdarr;       IMAGE="ghcr.io/haveagitgat/tdarr:latest";       DEF_CORES=1; DEF_MEM=2048; DEF_DISK=4; WEB_PORT=8265; ENV_DEFAULTS="TZ=Europe/Warsaw serverPort=8266 webUIPort=8265" ;;
